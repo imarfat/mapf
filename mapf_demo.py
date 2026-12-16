@@ -1,0 +1,143 @@
+"""Minimize the last arrival over candidate routes and conflict orderings."""
+import argparse
+import json
+import math
+from dataclasses import dataclass
+from functools import lru_cache
+from graphlib import CycleError, TopologicalSorter
+from itertools import combinations, pairwise, product
+from tempfile import NamedTemporaryFile
+from pathlib import Path
+
+from mapf_common import Grid, PATHS_FILE, load_config, spawn_pose
+from routes import candidate_routes
+from reservations import alternatives
+from timing import motion_times
+from validate_paths import validate
+
+
+@dataclass
+class Route:
+    points: tuple
+    times: tuple
+
+    @property
+    def solo(self):
+        time = 0.0
+        for turn, drive in self.times:
+            time = time + turn + drive
+        return time
+
+    @property
+    def length(self):
+        return sum(math.dist(a, b) for a, b in pairwise(self.points))
+
+
+def score(arrivals, routes):
+    return max(arrivals), sum(arrivals), sum(route.length for route in routes)
+
+
+def earliest(routes, edges):
+    graph = TopologicalSorter()
+    gates = {}
+    for i, route in enumerate(routes):
+        for k in range(len(route.times)):
+            graph.add((i, k))
+            if k:
+                graph.add((i, k), (i, k - 1))
+    for source, target in sorted(edges):
+        graph.add(target, source)
+        gates.setdefault(target, []).append(source)
+
+    legs = [[None] * len(route.times) for route in routes]
+    try:
+        for i, k in graph.static_order():
+            turn, drive = routes[i].times[k]
+            start = (legs[i][k - 1]['end'] if k else 0.0) + turn
+            requires = []
+            for other, step in gates.get((i, k), ()):
+                start = max(start, legs[other][step]['end'])
+                requires.append([other, step + 1])
+            legs[i][k] = dict(start=start, end=start + drive, turn=turn, requires=requires)
+    except CycleError:
+        return None
+    return legs
+
+
+def solve(config, limit=8):
+    grid = Grid(**config['grid'])
+    libraries = []
+    for robot in config['robots']:
+        yaw = spawn_pose(grid, robot)[2]
+        options = [Route(points, tuple(motion_times(points, yaw)))
+                   for points in candidate_routes(config, robot, limit)]
+        if not options:
+            raise ValueError(f"No route found for {robot['name']}. Check endpoints and obstacle clearance.")
+        libraries.append(options)
+    if not libraries:
+        raise ValueError("Configure at least one robot.")
+
+    def lower_bound(routes):
+        return score([r.solo for r in routes], routes)
+
+    pair_orders = lru_cache(maxsize=4096)(alternatives)
+    best = None
+    best_score = (math.inf,) * 3
+    for routes in sorted(product(*libraries), key=lower_bound):
+        if lower_bound(routes) > best_score:
+            break
+        choices = [
+            clause
+            for i, j in combinations(range(len(routes)), 2)
+            for clause in pair_orders(i, routes[i].points, j, routes[j].points)
+        ]
+        if () in choices:
+            continue
+        mandatory = frozenset(pair[0] for pair in choices if len(pair) == 1)
+        stack = [mandatory]
+        seen = set()
+        while stack:
+            edges = stack.pop()
+            if edges in seen:
+                continue
+            seen.add(edges)
+            legs = earliest(routes, edges)
+            if legs is None:
+                continue
+            arrivals = [moves[-1]['end'] if moves else 0.0 for moves in legs]
+            value = score(arrivals, routes)
+            if value >= best_score:
+                continue
+            unresolved = next((pair for pair in choices if edges.isdisjoint(pair)), None)
+            if unresolved:
+                stack.extend(edges | {edge} for edge in unresolved)
+                continue
+            best_score = value
+            best = dict(config=config, makespan=value[0], routes=[
+                dict(points=route.points, legs=moves, arrival=arrival)
+                for route, moves, arrival in zip(routes, legs, arrivals)
+            ])
+    if best is None:
+        raise ValueError("No compatible schedule in this route library. Try a larger --candidates value.")
+    validate(config, best)
+    return best
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--candidates', type=int, default=8, help='Maximum seed routes per robot before bend variations')
+    args = parser.parse_args()
+    if args.candidates < 1:
+        parser.error('--candidates must be positive')
+    plan = solve(load_config(), args.candidates)
+    with NamedTemporaryFile('w', dir=PATHS_FILE.parent, delete=False) as output:
+        json.dump(plan, output, indent=2, allow_nan=False)
+        output.write('\n')
+    Path(output.name).replace(PATHS_FILE)
+    for robot, route in zip(plan['config']['robots'], plan['routes']):
+        print(f"{robot['name']}  {route['arrival']:.2f} s  {len(route['legs'])} drives")
+    print(f"Predicted makespan {plan['makespan']:.2f} s")
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,79 @@
+{
+  "grid": {
+    "rows": 28,
+    "cols": 40,
+    "cell_size": 0.5
+  },
+
+  "warehouse": {
+    "floor_size": [20, 14],
+    "shelf_height": 1.2
+  },
+
+  "shelves": [
+    {
+      "name": "shelf_1",
+      "cells": [1, 1, 2, 40]
+    },
+    {
+      "name": "shelf_2",
+      "cells": [28, 28, 2, 40]
+    },
+    {
+      "name": "shelf_3",
+      "cells": [1, 28, 1, 1]
+    },
+    {
+      "name": "shelf_4",
+      "cells": [1, 28, 40, 40]
+    },
+    {
+      "name": "shelf_5",
+      "cells": [11, 18, 2, 5]
+    },
+    {
+      "name": "shelf_6",
+      "cells": [6, 9, 16, 35]
+    },
+    {
+      "name": "shelf_7",
+      "cells": [21, 23, 16, 35]
+    },
+    {
+      "name": "shelf_8",
+      "cells": [15, 15, 16, 35]
+    },
+    {
+      "name": "shelf_9",
+      "cells": [10, 14, 20, 35]
+    },
+    {
+      "name": "shelf_10",
+      "cells": [16, 20, 20, 35]
+    }
+  ],
+
+"robots": [
+  {
+    "name": "Husky 1",
+    "namespace": "/a300_00001",
+    "start": [25, 8],
+    "goal": [8, 38],
+    "spawn_yaw": 0.0
+  },
+  {
+    "name": "Husky 2",
+    "namespace": "/a300_00002",
+    "start": [17, 38],
+    "goal": [18, 17],
+    "spawn_yaw": -1.5708
+  },
+  {
+    "name": "Husky 3",
+    "namespace": "/a300_00003",
+    "start": [4, 38],
+    "goal": [24, 5],
+    "spawn_yaw": 1.5708
+  }
+]
+}

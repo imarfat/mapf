@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+plan.png
+*.aux
+*.log
+*.out
+*.toc
+
+*.tex
+*.pdf
+*.synctex.gz

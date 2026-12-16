@@ -1,0 +1,175 @@
+"""Generate a small portfolio of any-angle routes for the time scheduler."""
+
+import heapq
+import math
+from itertools import combinations, pairwise, product
+
+from mapf_common import Grid, point_segment_distance, segment_distance
+
+
+CLEARANCE = 0.75  # 0.65 m enclosing radius plus 0.10 m tracking allowance
+STAGING_SPACING = 2.0  # m
+EPSILON = 1e-9
+
+
+def _bounds(start, end, padding):
+    return tuple((min(a, b) - padding, max(a, b) + padding) for a, b in zip(start, end))
+
+
+def _warehouse(config, grid):
+    half = grid.cell_size / 2
+    floor = _bounds(grid.to_world(1, 1), grid.to_world(grid.rows, grid.cols), half)
+    shelves = [
+        _bounds(grid.to_world(r1, c1), grid.to_world(r2, c2), half)
+        for r1, r2, c1, c2 in (shelf["cells"] for shelf in config["shelves"])
+    ]
+    return floor, shelves
+
+
+def _segment_box_distance(start, end, box):
+    if any(all(low <= value <= high for value, (low, high) in zip(p, box)) for p in (start, end)):
+        return 0.0
+    (left, right), (bottom, top) = box
+    corners = ((left, bottom), (right, bottom), (right, top), (left, top))
+    return min(segment_distance(start, end, a, b) for a, b in pairwise(corners + corners[:1]))
+
+
+def _visible(start, end, floor, shelves):
+    if any(len(p) != 2 or not all(map(math.isfinite, p)) for p in (start, end)):
+        return False
+    route_box = _bounds(start, end, 0)
+    for (low, high), (floor_low, floor_high) in zip(route_box, floor):
+        if low < floor_low + CLEARANCE - EPSILON or high > floor_high - CLEARANCE + EPSILON:
+            return False
+    for shelf in shelves:
+        # A bounding-box gap rules out most shelves before the exact edge test.
+        if any(max(a - d, c - b) >= CLEARANCE - EPSILON for (a, b), (c, d) in zip(route_box, shelf)):
+            continue
+        if _segment_box_distance(start, end, shelf) < CLEARANCE - EPSILON:
+            return False
+    return True
+
+
+def valid_segment(config, a, b):
+    """Check the swept disk along a complete segment, including stationary holds."""
+    return _visible(a, b, *_warehouse(config, Grid(**config["grid"])))
+
+
+def _vertices(grid, floor, shelves):
+    # Square offsets supply useful tangent points. Visibility itself uses the
+    # Euclidean margin, so lines can also pass diagonally around shelf corners.
+    for shelf in shelves:
+        for x, y in product(*[(lo - CLEARANCE, hi + CLEARANCE) for lo, hi in shelf]):
+            yield x, y
+            for offset in (-STAGING_SPACING, STAGING_SPACING):
+                yield x + offset, y
+                yield x, y + offset
+
+    # Staging points give robots somewhere to yield away from a junction.
+    stride = max(1, round(STAGING_SPACING / grid.cell_size))
+    for row in range(1, grid.rows + 1, stride):
+        for col in range(1, grid.cols + 1, stride):
+            yield grid.to_world(row, col)
+    yield from product(*[(lo + CLEARANCE, hi - CLEARANCE) for lo, hi in floor])
+
+
+def _tree(graph, source):
+    """Shortest-distance tree with fewer legs preferred on equal lengths."""
+    costs = {source: (0.0, 0)}
+    parents = {source: None}
+    queue = [(0.0, 0, source)]
+    while queue:
+        distance, legs, node = heapq.heappop(queue)
+        if costs[node] != (distance, legs):
+            continue
+        for other, length in graph[node].items():
+            candidate = (distance + length, legs + 1)
+            if other not in costs or candidate < costs[other]:
+                costs[other] = candidate
+                parents[other] = node
+                heapq.heappush(queue, (*candidate, other))
+    return parents
+
+
+def _to_root(parents, node):
+    points = []
+    while node is not None:
+        points.append(node)
+        node = parents[node]
+    return tuple(points)
+
+
+def _route_difference(first, second):
+    """Largest waypoint displacement from the other polyline, in metres."""
+    def deviation(route, reference):
+        return max(
+            (min(point_segment_distance(p, a, b) for a, b in pairwise(reference))
+             for p in route[1:-1]),
+            default=0.0,
+        )
+    return max(deviation(first, second), deviation(second, first))
+
+
+def _seed_routes(config, robot, limit=8):
+    """Offer short alternatives via different aisles or waiting positions."""
+    grid = Grid(**config["grid"])
+    floor, shelves = _warehouse(config, grid)
+    start, goal = grid.to_world(*robot["start"]), grid.to_world(*robot["goal"])
+    if limit <= 0 or not all(_visible(p, p, floor, shelves) for p in (start, goal)):
+        return []
+    if start == goal:
+        return [(start,)]
+
+    graph = {start: {}, goal: {}}
+    for point in sorted(set(_vertices(grid, floor, shelves))):
+        if _visible(point, point, floor, shelves):
+            graph[point] = {}
+    for a, b in combinations(graph, 2):
+        if _visible(a, b, floor, shelves):
+            graph[a][b] = graph[b][a] = math.dist(a, b)
+
+    from_start = _tree(graph, start)
+    if goal not in from_start:
+        return []
+    from_goal = _tree(graph, goal)
+    candidates = {_to_root(from_start, goal)[::-1]}
+    for via in from_start:
+        route = _to_root(from_start, via)[::-1] + _to_root(from_goal, via)[1:]
+        # Exclude loops and acute reversals caused by a forced detour via a
+        # staging point. They add pivots with little useful forward progress.
+        if len(set(route)) == len(route) and all(
+            math.dist(a, c) >= max(math.dist(a, b), math.dist(b, c)) - EPSILON
+            for a, b, c in zip(route, route[1:], route[2:])
+        ):
+            candidates.add(route)
+
+    # Keep one representative of each distinct route before filling spare
+    # slots with similar variants. The scheduler evaluates their actual times.
+    ordered = sorted(candidates, key=lambda route: (
+        sum(math.dist(a, b) for a, b in pairwise(route)), len(route), route
+    ))
+    chosen = []
+    for separation in (STAGING_SPACING, grid.cell_size, 0.0):
+        for route in ordered:
+            if route in chosen:
+                continue
+            if all(_route_difference(route, previous) >= separation for previous in chosen):
+                chosen.append(route)
+                if len(chosen) == limit:
+                    return chosen
+    return chosen
+
+
+def candidate_routes(config, robot, limit=8):
+    """Also try moving one bend to a clear, axis-aligned waiting position."""
+    seeds = _seed_routes(config, robot, limit)
+    routes = dict.fromkeys(seeds)
+    floor, shelves = _warehouse(config, Grid(**config["grid"]))
+    for route in seeds:
+        for i, (a, c) in enumerate(zip(route, route[2:])):
+            for bend in ((a[0], c[1]), (c[0], a[1])):
+                if bend in route:
+                    continue
+                if _visible(a, bend, floor, shelves) and _visible(bend, c, floor, shelves):
+                    routes[route[:i + 1] + (bend,) + route[i + 2:]] = None
+    return list(routes)

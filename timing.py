@@ -1,0 +1,27 @@
+"""Rest-to-rest motion model. Distances are in metres, angles in radians."""
+import math
+from itertools import pairwise
+
+from mapf_common import MIN_ROBOT_SEPARATION
+
+SPEED = 1.0
+ACCEL = 0.6
+YAW_RATE = 1.0
+YAW_ACCEL = 2.0
+TRACKING_LIMIT = 0.10
+POSITION_TOLERANCE = 0.05
+CLEARANCE = MIN_ROBOT_SEPARATION + 2 * TRACKING_LIMIT
+
+
+def duration(distance, speed, acceleration):
+    if distance <= speed**2 / acceleration:
+        return 2 * math.sqrt(distance / acceleration)
+    return distance / speed + speed / acceleration
+
+
+def motion_times(points, yaw):
+    for a, b in pairwise(points):
+        heading = math.atan2(b[1] - a[1], b[0] - a[0])
+        angle = abs(math.remainder(heading - yaw, math.tau))
+        yield duration(angle, YAW_RATE, YAW_ACCEL), duration(math.dist(a, b), SPEED, ACCEL)
+        yaw = heading

@@ -160,8 +160,30 @@ def _seed_routes(config, robot, limit=8):
     return chosen
 
 
+def _greedy_shortcut(route, floor, shelves):
+    """Advance to the last visible waypoint in route order at each step."""
+    points = [route[0]]
+    i = 0
+    while i < len(route) - 1:
+        j = len(route) - 1
+        # The original edge to i + 1 already passed the clearance test.
+        while j > i + 1 and not _visible(route[i], route[j], floor, shelves):
+            j -= 1
+        points.append(route[j])
+        i = j
+    return tuple(points)
+
+
+def _with_shortcuts(routes, floor, shelves):
+    """Keep the original waiting positions and at most one variant per route."""
+    options = dict.fromkeys(routes)
+    for route in routes:
+        options[_greedy_shortcut(route, floor, shelves)] = None
+    return list(options)
+
+
 def candidate_routes(config, robot, limit=8):
-    """Also try moving one bend to a clear, axis-aligned waiting position."""
+    """Try axis-aligned waiting positions, then shortcut seeds and bend variants."""
     seeds = _seed_routes(config, robot, limit)
     routes = dict.fromkeys(seeds)
     floor, shelves = _warehouse(config, Grid(**config["grid"]))
@@ -172,4 +194,4 @@ def candidate_routes(config, robot, limit=8):
                     continue
                 if _visible(a, bend, floor, shelves) and _visible(bend, c, floor, shelves):
                     routes[route[:i + 1] + (bend,) + route[i + 2:]] = None
-    return list(routes)
+    return _with_shortcuts(routes, floor, shelves)

@@ -17,7 +17,7 @@ The planner saves a timed plan in `mapf_paths.json`. The visualizer plots the se
 
 ## How it chooses a plan
 
-Each robot gets up to eight seed routes on a visibility graph. The planner also tries alternate right-angle bends. Use `python3 mapf_demo.py --candidates 12` to explore a larger set. Search cost grows with the product of the route counts and the number of conflicting reservations.
+Each robot gets up to eight seed routes on a visibility graph. The planner also tries alternate right-angle bends. For each seed and bend variant, a greedy pass advances to the last waypoint in route order reachable by a straight drive with full obstacle clearance. This adds at most one simplified route per original. The scheduler retains the original waiting positions, and duplicate routes are evaluated only once. Use `python3 mapf_demo.py --candidates 12` to explore a larger set. Search cost grows with the product of the route counts and the number of conflicting reservations.
 
 The planner minimizes the latest arrival, then total arrival time, then distance. It searches the generated routes and precedence orders with lower-bound pruning. The result is optimal within this finite set and its conservative reservations. A route may be excluded by the candidate limit or the requirement to reserve whole segments. A failed search does not establish physical infeasibility.
 
@@ -25,7 +25,7 @@ The planner minimizes the latest arrival, then total arrival time, then distance
 
 A waiting or pivoting robot reserves its centre point with the same 1.70 m planned separation used for drives. Only a moving robot reserves its entire drive segment. Once it parks, only the goal remains occupied. Both drives adjoining a waypoint include that point, so no other robot can pass through it during a delayed wait. The planner checks point–point, point–segment and segment–segment conflicts. Each selected order becomes a measured completion dependency in the existing JSON format.
 
-On the supplied map Husky 1 turns at (4, −1.5) and waits there for Husky 3 to finish its second drive. Its eastbound drive starts at 21.83 s. The predicted makespan falls from 47.94 to 43.05 s. The offline result falls from 48.65 to 43.60 s.
+On the supplied map Husky 1 drives directly from (3.5, −12) to (4, −1.5), turns east and waits there for Husky 3 to finish its second drive. Its eastbound drive starts at 21.83 s. The predicted makespan falls from 47.94 to 43.05 s. The offline result falls from 48.65 to 43.60 s.
 
 Run **python3 -m unittest -v** on the supplied map to compare the regenerated schedule with baseline_paths.json, the original whole-segment plan, and exercise delayed arrivals and conflicting holds. The baseline is for regression tests only.
 

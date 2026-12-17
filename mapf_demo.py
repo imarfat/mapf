@@ -125,7 +125,7 @@ def solve(config, limit=8):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidates', type=int, default=8, help='Maximum seed routes per robot before bend variations')
+    parser.add_argument('--candidates', type=int, default=8, help='Maximum seed routes per robot before bend variations and shortcuts')
     args = parser.parse_args()
     if args.candidates < 1:
         parser.error('--candidates must be positive')

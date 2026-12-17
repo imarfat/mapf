@@ -7,8 +7,41 @@ from mapf_common import load_config, load_plan, MIN_ROBOT_SEPARATION
 from mapf_controller import TimedFleet
 from mapf_demo import solve
 from reservations import alternatives
+from routes import _with_shortcuts, candidate_routes
 from simulate import simulate
 from validate_paths import validate
+
+
+class Shortcuts(unittest.TestCase):
+    def test_keep_only_original_and_greedy_result(self):
+        a, b, c, d = (1, 1), (2, 2), (3, 2), (4, 1)
+        route = (a, b, c, d)
+        options = _with_shortcuts([route], ((0, 5), (0, 5)), [])
+        self.assertEqual(options, [route, (a, d)])
+
+    def test_last_visible_waypoint_and_duplicate_shortcuts(self):
+        a, b, c, d = (1, 1), (2, 3), (4, 4), (7, 1)
+        routes = [(a, b, c, d), (a, (2, 4), c, d)]
+        obstacle = ((3.5, 4.5), (1, 2))
+        options = _with_shortcuts(routes, ((0, 8), (0, 5)), [obstacle])
+        self.assertEqual(options, routes + [(a, c, d)])
+
+    def test_stationary_and_single_drive_routes(self):
+        routes = [((1, 1),), ((1, 1), (2, 2))]
+        self.assertEqual(_with_shortcuts(routes, ((0, 3), (0, 3)), []), routes)
+
+    def test_near_miss_still_requires_clearance(self):
+        route = ((1, 1), (3, 4), (5, 1))
+        # The direct line misses the obstacle by 0.5 m, below the 0.75 m margin.
+        obstacle = ((2.75, 3.25), (1.5, 2))
+        self.assertEqual(_with_shortcuts([route], ((0, 6), (0, 5)), [obstacle]), [route])
+
+    def test_waiting_point_has_both_approaches(self):
+        config = load_config()
+        options = candidate_routes(config, config['robots'][0])
+        direct = ((3.5, -12), (4, -1.5), (18, -1.5), (18.5, -3.5))
+        self.assertIn(direct, options)
+        self.assertIn((direct[0], (4, -8)) + direct[1:], options)
 
 
 class Reservations(unittest.TestCase):
@@ -33,7 +66,7 @@ class Reservations(unittest.TestCase):
 
     def test_delayed_release(self):
         fleet = TimedFleet(load_plan(load_config()))
-        fleet.completed = [2, 0, 1]
+        fleet.completed = [1, 0, 1]
         # Even after scheduled departure, the robot must await measured clearance.
         self.assertEqual(fleet._command(0, (4, -1.5, 0), 30, .05), (0, 0))
         fleet.completed[2] = 2
@@ -42,7 +75,7 @@ class Reservations(unittest.TestCase):
     def test_missing_release_rejected(self):
         config = load_config()
         plan = load_plan(config)
-        plan['routes'][0]['legs'][2]['requires'] = []
+        plan['routes'][0]['legs'][1]['requires'] = []
         with self.assertRaisesRegex(ValueError, 'Unprotected'):
             validate(config, plan)
 
@@ -51,6 +84,9 @@ class Reservations(unittest.TestCase):
         baseline = json.loads(Path(__file__).with_name('baseline_paths.json').read_text())
         validate(config, baseline)
         plan = solve(config)
+        first = plan['routes'][0]
+        self.assertEqual(first['points'][1], (4, -1.5))
+        self.assertEqual(first['legs'][1]['start'], plan['routes'][2]['legs'][1]['end'])
         self.assertEqual(json.loads(json.dumps(plan)), load_plan(config))
         self.assertLess(plan['makespan'], baseline['makespan'])
         self.assertLess(max(simulate(config, plan)[0]), max(simulate(config, baseline)[0]))

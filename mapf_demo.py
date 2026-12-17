@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 from mapf_common import Grid, PATHS_FILE, load_config, spawn_pose
-from routes import candidate_routes
+from routes import ROUTING, SHORTCUTS, candidate_routes
 from reservations import alternatives
 from timing import motion_times
 from validate_paths import validate
@@ -64,19 +64,27 @@ def earliest(routes, edges):
     return legs
 
 
-def solve(config, limit=8):
+def solve(config, limit=8, routing="distance", shortcut="greedy"):
+    return schedule(config, route_libraries(config, limit, routing, shortcut))
+
+
+def route_libraries(config, limit, routing, shortcut):
     grid = Grid(**config['grid'])
     libraries = []
     for robot in config['robots']:
         yaw = spawn_pose(grid, robot)[2]
         options = [Route(points, tuple(motion_times(points, yaw)))
-                   for points in candidate_routes(config, robot, limit)]
+                   for points in candidate_routes(config, robot, limit, routing, shortcut)]
         if not options:
             raise ValueError(f"No route found for {robot['name']}. Check endpoints and obstacle clearance.")
         libraries.append(options)
     if not libraries:
         raise ValueError("Configure at least one robot.")
 
+    return libraries
+
+
+def schedule(config, libraries):
     def lower_bound(routes):
         return score([r.solo for r in routes], routes)
 
@@ -125,11 +133,16 @@ def solve(config, limit=8):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidates', type=int, default=8, help='Maximum seed routes per robot before bend variations and shortcuts')
+    parser.add_argument('--routing', choices=ROUTING, default='distance',
+                        help='Seed route search (default: distance)')
+    parser.add_argument('--shortcut', choices=SHORTCUTS, default='greedy',
+                        help='Waypoint simplification (default: greedy)')
+    parser.add_argument('--candidates', type=int, default=8,
+                        help='Maximum seeds per robot per routing strategy (default: 8)')
     args = parser.parse_args()
     if args.candidates < 1:
         parser.error('--candidates must be positive')
-    plan = solve(load_config(), args.candidates)
+    plan = solve(load_config(), args.candidates, args.routing, args.shortcut)
     with NamedTemporaryFile('w', dir=PATHS_FILE.parent, delete=False) as output:
         json.dump(plan, output, indent=2, allow_nan=False)
         output.write('\n')

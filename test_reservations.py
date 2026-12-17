@@ -1,9 +1,10 @@
 """Regression tests for the supplied case study and small geometric conflicts."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import unittest
 
-from mapf_common import load_config, load_plan, MIN_ROBOT_SEPARATION
+from mapf_common import load_config, MIN_ROBOT_SEPARATION
 from mapf_controller import TimedFleet
 from mapf_demo import solve
 from reservations import alternatives
@@ -45,6 +46,12 @@ class Shortcuts(unittest.TestCase):
 
 
 class Reservations(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The CLI may have saved a different routing strategy on disk.
+        cls.config = load_config()
+        cls.plan = solve(cls.config)
+
     def test_crossing_final_drives_can_use_either_order(self):
         clauses = alternatives(0, [(-3, 0), (3, 0)], 1, [(0, -3), (0, 3)])
         self.assertEqual(clauses, ((((0, 0), (1, 0)), ((1, 0), (0, 0))),))
@@ -65,7 +72,7 @@ class Reservations(unittest.TestCase):
         self.assertEqual(alternatives(0, [(-3, 0), (0, 0)], 1, [(3, 0), (0, 0)]), ((),))
 
     def test_delayed_release(self):
-        fleet = TimedFleet(load_plan(load_config()))
+        fleet = TimedFleet(self.plan)
         fleet.completed = [1, 0, 1]
         # Even after scheduled departure, the robot must await measured clearance.
         self.assertEqual(fleet._command(0, (4, -1.5, 0), 30, .05), (0, 0))
@@ -73,8 +80,8 @@ class Reservations(unittest.TestCase):
         self.assertGreater(fleet._command(0, (4, -1.5, 0), 30, .05)[0], 0)
 
     def test_missing_release_rejected(self):
-        config = load_config()
-        plan = load_plan(config)
+        config = self.config
+        plan = deepcopy(self.plan)
         plan['routes'][0]['legs'][1]['requires'] = []
         with self.assertRaisesRegex(ValueError, 'Unprotected'):
             validate(config, plan)
@@ -83,11 +90,12 @@ class Reservations(unittest.TestCase):
         config = load_config()
         baseline = json.loads(Path(__file__).with_name('baseline_paths.json').read_text())
         validate(config, baseline)
-        plan = solve(config)
+        plan = self.plan
         first = plan['routes'][0]
         self.assertEqual(first['points'][1], (4, -1.5))
         self.assertEqual(first['legs'][1]['start'], plan['routes'][2]['legs'][1]['end'])
-        self.assertEqual(json.loads(json.dumps(plan)), load_plan(config))
+        validate(config, json.loads(json.dumps(plan)))
+        self.assertAlmostEqual(plan['makespan'], 43.04774032047473)
         self.assertLess(plan['makespan'], baseline['makespan'])
         self.assertLess(max(simulate(config, plan)[0]), max(simulate(config, baseline)[0]))
         for robot in range(3):

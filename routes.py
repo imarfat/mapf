@@ -4,7 +4,11 @@ import heapq
 import math
 from itertools import combinations, pairwise, product
 
-from mapf_common import Grid, point_segment_distance, segment_distance
+from mapf_common import Grid, point_segment_distance, segment_distance, spawn_pose
+from timing import ACCEL, SPEED, YAW_ACCEL, YAW_RATE, duration, motion_times
+
+ROUTING = ("distance", "time", "hybrid")
+SHORTCUTS = ("none", "greedy")
 
 
 CLEARANCE = 0.75  # 0.65 m enclosing radius plus 0.10 m tracking allowance
@@ -110,8 +114,115 @@ def _route_difference(first, second):
     return max(deviation(first, second), deviation(second, first))
 
 
-def _seed_routes(config, robot, limit=8):
+def _distance_routes(graph, start, goal):
+    from_start = _tree(graph, start)
+    if goal not in from_start:
+        return
+    from_goal = _tree(graph, goal)
+    yield _to_root(from_start, goal)[::-1]
+    for via in from_start:
+        yield _to_root(from_start, via)[::-1] + _to_root(from_goal, via)[1:]
+
+
+def _turn(before, after):
+    return duration(abs(math.remainder(after - before, math.tau)), YAW_RATE, YAW_ACCEL)
+
+
+def _edge_tree(graph, edges, initial, reverse=False):
+    """Dijkstra on directed drives. Reverse labels exclude the current drive."""
+    costs = dict(initial)
+    links = {edge: None for edge in costs}
+    queue = [(cost, edge) for edge, cost in costs.items()]
+    heapq.heapify(queue)
+    while queue:
+        cost, edge = heapq.heappop(queue)
+        if costs[edge] != cost:
+            continue
+        a, b = edge
+        heading, drive = edges[edge]
+        for vertex in graph[a if reverse else b]:
+            if reverse:
+                # The forward transition (v,a) -> (a,b) pays for driving a->b.
+                other = (vertex, a)
+                turn = _turn(edges[other][0], heading)
+                travel = drive
+            else:
+                other = (b, vertex)
+                outgoing, travel = edges[other]
+                turn = _turn(heading, outgoing)
+            candidate = cost + turn + travel
+            if candidate < costs.get(other, math.inf):
+                costs[other] = candidate
+                links[other] = edge
+                heapq.heappush(queue, (candidate, other))
+    return costs, links
+
+
+def _time_routes(graph, start, goal, yaw):
+    """Yield the fastest solo path first, then one minimum-time walk per via."""
+    edges = {
+        (a, b): (math.atan2(b[1] - a[1], b[0] - a[0]), duration(length, SPEED, ACCEL))
+        for a in graph for b, length in graph[a].items()
+    }
+    initial = {}
+    for b in graph[start]:
+        heading, drive = edges[start, b]
+        initial[start, b] = _turn(yaw, heading) + drive
+    forward, previous = _edge_tree(graph, edges, initial)
+    final = {(a, goal): 0.0 for a in graph[goal]}
+    if not any(edge in forward for edge in final):
+        return
+    backward, following = _edge_tree(graph, edges, final, reverse=True)
+
+    # Match the incoming edge, so the suffix includes exactly the pivot at via.
+    best = {}
+    for edge, elapsed in forward.items():
+        via = edge[1]
+        if via != start and edge in backward:
+            choice = (elapsed + backward[edge], edge)
+            if via not in best or choice < best[via]:
+                best[via] = choice
+    for via in [goal] + [v for v in best if v != goal]:
+        _, edge = best[via]
+        prefix = _to_root(previous, edge)[::-1]
+        suffix = _to_root(following, edge)[1:]
+        yield (start,) + tuple(b for a, b in prefix + suffix)
+
+
+def _select_seeds(paths, cost, limit, cell_size):
+    # Always retain the optimal solo path, even if it has a sharp turn.
+    first = next(paths, None)
+    if first is None:
+        return []
+    candidates = {first}
+    for route in paths:
+        # Exclude loops and acute reversals caused by a forced detour via a
+        # staging point. They add pivots with little useful forward progress.
+        if len(set(route)) == len(route) and all(
+            math.dist(a, c) >= max(math.dist(a, b), math.dist(b, c)) - EPSILON
+            for a, b, c in zip(route, route[1:], route[2:])
+        ):
+            candidates.add(route)
+
+    # Keep one representative of each distinct route before filling spare
+    # slots with similar variants. The scheduler evaluates their actual times.
+    ordered = sorted(candidates, key=lambda route: (cost(route), len(route), route))
+    chosen = []
+    for separation in (STAGING_SPACING, cell_size, 0.0):
+        for route in ordered:
+            if route in chosen:
+                continue
+            if all(_route_difference(route, previous) >= separation for previous in chosen):
+                chosen.append(route)
+                if len(chosen) == limit:
+                    return chosen
+    return chosen
+
+
+def _seed_routes(config, robot, limit=8, routing="distance"):
     """Offer short alternatives via different aisles or waiting positions."""
+    if routing not in ROUTING:
+        raise ValueError(f"Unknown routing strategy: {routing}")
     grid = Grid(**config["grid"])
     floor, shelves = _warehouse(config, grid)
     start, goal = grid.to_world(*robot["start"]), grid.to_world(*robot["goal"])
@@ -128,36 +239,20 @@ def _seed_routes(config, robot, limit=8):
         if _visible(a, b, floor, shelves):
             graph[a][b] = graph[b][a] = math.dist(a, b)
 
-    from_start = _tree(graph, start)
-    if goal not in from_start:
-        return []
-    from_goal = _tree(graph, goal)
-    candidates = {_to_root(from_start, goal)[::-1]}
-    for via in from_start:
-        route = _to_root(from_start, via)[::-1] + _to_root(from_goal, via)[1:]
-        # Exclude loops and acute reversals caused by a forced detour via a
-        # staging point. They add pivots with little useful forward progress.
-        if len(set(route)) == len(route) and all(
-            math.dist(a, c) >= max(math.dist(a, b), math.dist(b, c)) - EPSILON
-            for a, b, c in zip(route, route[1:], route[2:])
-        ):
-            candidates.add(route)
+    seeds = []
+    if routing in ("distance", "hybrid"):
+        def length(route):
+            return sum(math.dist(a, b) for a, b in pairwise(route))
 
-    # Keep one representative of each distinct route before filling spare
-    # slots with similar variants. The scheduler evaluates their actual times.
-    ordered = sorted(candidates, key=lambda route: (
-        sum(math.dist(a, b) for a, b in pairwise(route)), len(route), route
-    ))
-    chosen = []
-    for separation in (STAGING_SPACING, grid.cell_size, 0.0):
-        for route in ordered:
-            if route in chosen:
-                continue
-            if all(_route_difference(route, previous) >= separation for previous in chosen):
-                chosen.append(route)
-                if len(chosen) == limit:
-                    return chosen
-    return chosen
+        seeds.extend(_select_seeds(_distance_routes(graph, start, goal), length, limit, grid.cell_size))
+    if routing in ("time", "hybrid"):
+        yaw = spawn_pose(grid, robot)[2]
+
+        def solo(route):
+            return sum(turn + drive for turn, drive in motion_times(route, yaw))
+
+        seeds.extend(_select_seeds(_time_routes(graph, start, goal, yaw), solo, limit, grid.cell_size))
+    return list(dict.fromkeys(seeds))
 
 
 def _greedy_shortcut(route, floor, shelves):
@@ -182,9 +277,11 @@ def _with_shortcuts(routes, floor, shelves):
     return list(options)
 
 
-def candidate_routes(config, robot, limit=8):
+def candidate_routes(config, robot, limit=8, routing="distance", shortcut="greedy"):
     """Try axis-aligned waiting positions, then shortcut seeds and bend variants."""
-    seeds = _seed_routes(config, robot, limit)
+    if shortcut not in SHORTCUTS:
+        raise ValueError(f"Unknown shortcut strategy: {shortcut}")
+    seeds = _seed_routes(config, robot, limit, routing)
     routes = dict.fromkeys(seeds)
     floor, shelves = _warehouse(config, Grid(**config["grid"]))
     for route in seeds:
@@ -194,4 +291,6 @@ def candidate_routes(config, robot, limit=8):
                     continue
                 if _visible(a, bend, floor, shelves) and _visible(bend, c, floor, shelves):
                     routes[route[:i + 1] + (bend,) + route[i + 2:]] = None
+    if shortcut == "none":
+        return list(routes)
     return _with_shortcuts(routes, floor, shelves)

@@ -17,15 +17,49 @@ The planner saves a timed plan in `mapf_paths.json`. The visualizer plots the se
 
 ## How it chooses a plan
 
-Each robot gets up to eight seed routes on a visibility graph. The planner also tries alternate right-angle bends. For each seed and bend variant, a greedy pass advances to the last waypoint in route order reachable by a straight drive with full obstacle clearance. This adds at most one simplified route per original. The scheduler retains the original waiting positions, and duplicate routes are evaluated only once. Use `python3 mapf_demo.py --candidates 12` to explore a larger set. Search cost grows with the product of the route counts and the number of conflicting reservations.
+The default command is equivalent to the first example below. Each planning command replaces `mapf_paths.json` after validation.
+
+```bash
+python3 mapf_demo.py --routing distance --shortcut greedy --candidates 8
+python3 mapf_demo.py --routing time --shortcut none
+python3 mapf_demo.py --routing hybrid --shortcut greedy --candidates 12
+```
+
+| Option | Effect |
+|---|---|
+| `--routing distance` | Dijkstra minimizes Euclidean path length, breaking ties by drive count. |
+| `--routing time` | Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `timing.py`. |
+| `--routing hybrid` | Combine the two seed sets and remove duplicates. |
+| `--candidates N` | Keep up to N diverse seeds per robot per strategy before adding bend variants. Hybrid can therefore start with up to 2N seeds per robot. |
+| `--shortcut none` | Keep the seeds and alternate right-angle bends without simplifying them. |
+| `--shortcut greedy` | Also try one simplification per route by repeatedly driving to the last visible waypoint in route order. Keep the originals for waiting and remove duplicates. |
+
+Time routing stores the incoming directed edge at each vertex. A drive costs the time to pivot from the previous heading plus the time to accelerate, travel and brake. The reverse search starts at zero on all edges entering the goal, with no final orientation required. It traverses transitions backwards using their forward costs. Matching the two searches on the same incoming edge charges the turn at an intermediate vertex exactly once. The seed ranking uses solo time, so it cannot anticipate waits imposed by other robots.
 
 The planner minimizes the latest arrival, then total arrival time, then distance. It searches the generated routes and precedence orders with lower-bound pruning. The result is optimal within this finite set and its conservative reservations. A route may be excluded by the candidate limit or the requirement to reserve whole segments. A failed search does not establish physical infeasibility.
+
+## Warehouse comparison
+
+Run `python3 benchmark.py --runs 5 --candidates 8` to reproduce the experiment without changing the saved plan. The table shows five runs per configuration on Python 3.12.3, with the same map, motion limits, reservations and controller. The starting configuration rotates between rounds. Median wall time includes graph construction, routing, scheduling and validation, excluding file I/O and simulation. All 30 plans passed validation. Each mode produced the same plan across its five runs, so the benchmark simulates it once with the standard 50 ms period and 120 ms lag.
+
+| Routing | Shortcut | Predicted s | Offline s | Median plan s | Distance m | Wait s | Stops | Routes | Combinations | Min sep m |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| distance | none | 43.048 | 43.60 | 2.708 | 69.754 | 3.447 | 8 | 22/27/22 | 13,068 | 2.447 |
+| distance | greedy | 43.048 | 43.60 | 3.411 | 69.735 | 5.602 | 7 | 24/32/24 | 18,432 | 2.446 |
+| time | none | 42.548 | 43.10 | 2.127 | 69.271 | 5.661 | 7 | 22/26/19 | 10,868 | 1.955 |
+| time | greedy | 42.548 | 43.10 | 2.580 | 69.271 | 5.661 | 7 | 23/30/22 | 15,180 | 1.955 |
+| hybrid | none | 42.548 | 43.10 | 4.738 | 69.271 | 5.661 | 7 | 28/37/28 | 29,008 | 1.955 |
+| hybrid | greedy | 42.548 | 43.10 | 5.855 | 69.271 | 5.661 | 7 | 30/44/31 | 40,920 | 1.955 |
+
+Distance, waiting and intermediate stops are fleet totals from the plan. Waiting excludes pivot and drive time. Stops count interior waypoints, including those without a scheduled wait. Routes are unique counts for Huskies 1/2/3. Combinations are their product before pruning. Minimum separation is the smallest sampled centre distance in the offline simulation.
+
+For this map, `--routing time --shortcut none` gave the lowest median planning time and tied for the best makespan. Husky 1 waits at (4.5, −1.5) and leaves at the same 21.83 s release as the default. Its eastbound drive is 0.5 m shorter, saving 0.50 s. Minimum sampled separation decreased from 2.446 m to 1.955 m, above the 1.50 m controller limit. Greedy shortcutting removes one stop in distance mode but leaves the release time unchanged. Hybrid adds combinations without further improvement. Timing depends on hardware and the route sets depend on the map. The CLI default remains distance with greedy shortcutting.
 
 ## Waypoint and drive reservations
 
 A waiting or pivoting robot reserves its centre point with the same 1.70 m planned separation used for drives. Only a moving robot reserves its entire drive segment. Once it parks, only the goal remains occupied. Both drives adjoining a waypoint include that point, so no other robot can pass through it during a delayed wait. The planner checks point–point, point–segment and segment–segment conflicts. Each selected order becomes a measured completion dependency in the existing JSON format.
 
-On the supplied map Husky 1 drives directly from (3.5, −12) to (4, −1.5), turns east and waits there for Husky 3 to finish its second drive. Its eastbound drive starts at 21.83 s. The predicted makespan falls from 47.94 to 43.05 s. The offline result falls from 48.65 to 43.60 s.
+With the default options on the supplied map Husky 1 drives directly from (3.5, −12) to (4, −1.5), turns east and waits there for Husky 3 to finish its second drive. Its eastbound drive starts at 21.83 s. The predicted makespan falls from 47.94 to 43.05 s. The offline result falls from 48.65 to 43.60 s.
 
 Run **python3 -m unittest -v** on the supplied map to compare the regenerated schedule with baseline_paths.json, the original whole-segment plan, and exercise delayed arrivals and conflicting holds. The baseline is for regression tests only.
 

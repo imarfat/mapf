@@ -1,13 +1,13 @@
 # Husky MAPF · Makespan
 
-This standalone three-Husky A300 Gazebo project optimizes predicted time to the last arrival. Each robot pivots, accelerates, drives and brakes to rest at selected waypoints. The planner uses straight lines at any heading, with explicit release conditions when robots share space.
+The planner minimizes the predicted time to the last arrival for a fleet of robots. The included Gazebo example uses three Husky A300 robots. Each robot pivots, accelerates, drives and brakes to rest at selected waypoints. The planner uses straight lines at any heading, with explicit release conditions when robots share space.
 
 ## Try the included map offline
 
 From this directory, run the following with Python 3.10 or later. Only the plot needs Matplotlib.
 
 ```bash
-python3 mapf_demo.py
+python3 mapf.py
 python3 validate_paths.py
 python3 simulate.py
 python3 mapf_visualizer.py --save plan.png
@@ -20,13 +20,16 @@ The planner saves a timed plan in `mapf_paths.json`. The visualizer plots the se
 The default command is equivalent to the first example below. Each planning command replaces `mapf_paths.json` after validation.
 
 ```bash
-python3 mapf_demo.py --routing distance --shortcut greedy --candidates 8
-python3 mapf_demo.py --routing time --shortcut none
-python3 mapf_demo.py --routing hybrid --shortcut greedy --candidates 12
+python3 mapf.py --routing distance --shortcut greedy --candidates 8
+python3 mapf.py --routing time --shortcut none
+python3 mapf.py --routing hybrid --shortcut greedy --candidates 12
 ```
 
 | Option | Effect |
 |---|---|
+| `--solver conflict` | Default. Resolve conflicts by changing routes or committing release orders. |
+| `--solver makespan` | Prove the minimum predicted makespan in the same libraries. Skip tie-breaking by total arrival time and distance. |
+| `--solver exhaustive` | Reference solver. Sort the full product of candidate routes before searching orders. Use only on small libraries. |
 | `--routing distance` | Dijkstra minimizes Euclidean path length, breaking ties by drive count. |
 | `--routing time` | Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `timing.py`. |
 | `--routing hybrid` | Combine the two seed sets and remove duplicates. |
@@ -36,34 +39,25 @@ python3 mapf_demo.py --routing hybrid --shortcut greedy --candidates 12
 
 Time routing stores the incoming directed edge at each vertex. A drive costs the time to pivot from the previous heading plus the time to accelerate, travel and brake. The reverse search starts at zero on all edges entering the goal, with no final orientation required. It traverses transitions backwards using their forward costs. Matching the two searches on the same incoming edge charges the turn at an intermediate vertex exactly once. The seed ranking uses solo time, so it cannot anticipate waits imposed by other robots.
 
-The planner minimizes the latest arrival, then total arrival time, then distance. It searches the generated routes and precedence orders with lower-bound pruning. The result is optimal within this finite set and its conservative reservations. A route may be excluded by the candidate limit or the requirement to reserve whole segments. A failed search does not establish physical infeasibility.
+The planner minimizes the latest arrival, then total arrival time, then distance. It searches the generated routes and precedence orders with lower-bound pruning. The result is optimal within this finite set and its conservative reservations. A route may be excluded by the candidate limit or the requirement to clear the entire next drive before departure. A failed search does not establish physical infeasibility.
 
-## Warehouse comparison
+The conflict-driven solver starts with the fastest solo route for each robot. An unresolved crossing creates branches for changing either route or keeping both and imposing a permitted order. A committed order fixes the routes of both participants. The planner propagates delays along the affected dependencies and checks the winning schedule by full topological recomputation. An order that needs no wait still becomes an executable gate.
 
-Run `python3 benchmark.py --runs 5 --candidates 8` to reproduce the experiment without changing the saved plan. The table shows five runs per configuration on Python 3.12.3, with the same map, motion limits, reservations and controller. The starting configuration rotates between rounds. Median wall time includes graph construction, routing, scheduling and validation, excluding file I/O and simulation. All 30 plans passed validation. Each mode produced the same plan across its five runs, so the benchmark simulates it once with the standard 50 ms period and 120 ms lag.
+The scheduler rechecks pairs only when one of their routes or timings changes. For an open route choice against a fixed neighbour, it bounds unavoidable waiting across every remaining candidate. It tries a deadline 5% above the largest minimum solo time for up to 4,000 nodes. If it finds no feasible plan within this trial, it restarts without the deadline. The trial never relaxes optimality.
 
-| Routing | Shortcut | Predicted s | Offline s | Median plan s | Distance m | Wait s | Stops | Routes | Combinations | Min sep m |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| distance | none | 43.048 | 43.60 | 2.708 | 69.754 | 3.447 | 8 | 22/27/22 | 13,068 | 2.447 |
-| distance | greedy | 43.048 | 43.60 | 3.411 | 69.735 | 5.602 | 7 | 24/32/24 | 18,432 | 2.446 |
-| time | none | 42.548 | 43.10 | 2.127 | 69.271 | 5.661 | 7 | 22/26/19 | 10,868 | 1.955 |
-| time | greedy | 42.548 | 43.10 | 2.580 | 69.271 | 5.661 | 7 | 23/30/22 | 15,180 | 1.955 |
-| hybrid | none | 42.548 | 43.10 | 4.738 | 69.271 | 5.661 | 7 | 28/37/28 | 29,008 | 1.955 |
-| hybrid | greedy | 42.548 | 43.10 | 5.855 | 69.271 | 5.661 | 7 | 30/44/31 | 40,920 | 1.955 |
-
-Distance, waiting and intermediate stops are fleet totals from the plan. Waiting excludes pivot and drive time. Stops count interior waypoints, including those without a scheduled wait. Routes are unique counts for Huskies 1/2/3. Combinations are their product before pruning. Minimum separation is the smallest sampled centre distance in the offline simulation.
-
-For this map, `--routing time --shortcut none` gave the lowest median planning time and tied for the best makespan. Husky 1 waits at (4.5, −1.5) and leaves at the same 21.83 s release as the default. Its eastbound drive is 0.5 m shorter, saving 0.50 s. Minimum sampled separation decreased from 2.446 m to 1.955 m, above the 1.50 m controller limit. Greedy shortcutting removes one stop in distance mode but leaves the release time unchanged. Hybrid adds combinations without further improvement. Timing depends on hardware and the route sets depend on the map. The CLI default remains distance with greedy shortcutting.
+The included plan was generated with `python3 mapf.py --routing time --shortcut none`. It has a predicted makespan of 40.80 s. Running `python3 mapf.py` without options uses distance routing and greedy shortcutting and replaces that plan.
 
 ## Waypoint and drive reservations
 
-A waiting or pivoting robot reserves its centre point with the same 1.70 m planned separation used for drives. Only a moving robot reserves its entire drive segment. Once it parks, only the goal remains occupied. Both drives adjoining a waypoint include that point, so no other robot can pass through it during a delayed wait. The planner checks point–point, point–segment and segment–segment conflicts. Each selected order becomes a measured completion dependency in the existing JSON format.
+A waiting or pivoting robot reserves its centre point. A moving robot reserves its remaining segment. For each conflict order the planner finds the earliest point after which **all** of that remaining segment is at least 1.70 m from the other robot's **entire** next drive. It computes the arrival time at this virtual checkpoint using the acceleration, cruise and braking phases of the original drive. The robot continues without an extra stop. If the endpoint is too close, completion and the separate waypoint constraints still apply. Holds, starts and parked goals stay protected.
 
-With the default options on the supplied map Husky 1 drives directly from (3.5, −12) to (4, −1.5), turns east and waits there for Husky 3 to finish its second drive. Its eastbound drive starts at 21.83 s. The predicted makespan falls from 47.94 to 43.05 s. The offline result falls from 48.65 to 43.60 s.
+In `mapf_paths.json`, a `requires` entry `[robot, drive]` uses a zero-based robot index and one-based drive number and requires measured completion. A third value gives the required fraction of that drive. Existing two-value plans remain valid. Regenerate plans after changing geometry or motion limits and use the updated validator and controller together.
 
-Run **python3 -m unittest -v** on the supplied map to compare the regenerated schedule with baseline_paths.json, the original whole-segment plan, and exercise delayed arrivals and conflicting holds. The baseline is for regression tests only.
+Before departure the controller checks alignment, scheduled time and all measured releases. It projects each moving robot's centre onto its current drive, remembers the greatest fraction reached and checks the 0.10 m tracking bound against the remaining segment. Excessive retreat or lateral deviation interrupts execution. This relies on bounded tracking between samples. A sampled minimum alone cannot guarantee continuous separation.
 
-The motion limits in `timing.py` apply to planning and control. Changing them requires replanning. The controller checks scheduled departure times and waits for measured completion of prerequisite drives. It reports elapsed simulation time from readiness until the last measured arrival.
+For time routing without shortcutting, the whole-drive baseline gave 42.548 s predicted and 43.10 s offline. Keeping those routes and using checkpoints gives 40.899 s and 41.40 s. After replanning, Husky 3 drives directly from (6.5, −1.5) to (2, −11.5). At 17% progress it releases Husky 1's eastbound drive. The planned release is at 20.083 s and offline departure occurs at 20.35 s. Offline makespan falls to 41.30 s and minimum sampled separation changes from 1.955 m to 1.820 m.
+
+Run `python3 -m unittest -v` for the reservation and shortcutting tests. The older `baseline_paths.json` is a regression fixture.
 
 ## Requirements
 
@@ -82,7 +76,7 @@ Edit `map_config.json`. Cell (1, 1) is centred at the origin. Columns increase a
 
 ## Launch the warehouse
 
-The [project launcher](launch/three_robots.launch.py) starts Gazebo through Clearpath's `clearpath_gz` package. Once the simulation clock is available, it spawns the robots one at a time and waits for drive odometry from each robot before spawning the next. Each robot spawns at the centre of its `start` cell in `map_config.json`. Set `spawn_yaw` in radians to change its starting heading. After changing a start or goal cell, rerun `mapf_demo.py` and restart the simulation.
+The [project launcher](launch/three_robots.launch.py) starts Gazebo through Clearpath's `clearpath_gz` package. Once the simulation clock is available, it spawns the robots one at a time and waits for drive odometry from each robot before spawning the next. Each robot spawns at the centre of its `start` cell in `map_config.json`. Set `spawn_yaw` in radians to change its starting heading. After changing a start or goal cell, rerun `mapf.py` and restart the simulation.
 
 If you already have generated Clearpath configurations under `~/clearpath_sim/robot1`, `robot2`, and `robot3`, run:
 

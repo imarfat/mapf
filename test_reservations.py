@@ -6,7 +6,7 @@ import unittest
 
 from mapf_common import load_config, MIN_ROBOT_SEPARATION
 from mapf_controller import TimedFleet
-from mapf_demo import solve
+from mapf import solve
 from reservations import alternatives
 from routes import _with_shortcuts, candidate_routes
 from simulate import simulate
@@ -93,9 +93,12 @@ class Reservations(unittest.TestCase):
         plan = self.plan
         first = plan['routes'][0]
         self.assertEqual(first['points'][1], (4, -1.5))
-        self.assertEqual(first['legs'][1]['start'], plan['routes'][2]['legs'][1]['end'])
+        release = first['legs'][1]['start']
+        source = plan['routes'][2]['legs'][1]
+        self.assertLess(source['start'], release)
+        self.assertLess(release, source['end'])
         validate(config, json.loads(json.dumps(plan)))
-        self.assertAlmostEqual(plan['makespan'], 43.04774032047473)
+        self.assertAlmostEqual(plan['makespan'], 41.302315, places=6)
         self.assertLess(plan['makespan'], baseline['makespan'])
         self.assertLess(max(simulate(config, plan)[0]), max(simulate(config, baseline)[0]))
         for robot in range(3):

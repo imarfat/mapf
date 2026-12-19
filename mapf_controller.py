@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from itertools import combinations
 
 from mapf_common import MIN_ROBOT_SEPARATION, load_config, load_plan, point_segment_distance
+from reservations import interpolate
 from timing import ACCEL, POSITION_TOLERANCE, SPEED, TRACKING_LIMIT, YAW_ACCEL, YAW_RATE
 
 PERIOD = 0.05  # simulation seconds
@@ -33,6 +34,7 @@ class TimedFleet:
         self.routes = plan["routes"]
         count = len(self.routes)
         self.completed = [0] * count
+        self.progress = [0.0] * count
         self.arrivals = [None] * count
         self.driving = [False] * count
         self.previous_commands = [STOP] * count
@@ -49,6 +51,19 @@ class TimedFleet:
             if math.dist(poses[i][:2], poses[j][:2]) < MIN_ROBOT_SEPARATION:
                 raise RuntimeError(f"Robots {i + 1} and {j + 1} are below the separation limit.")
 
+        # Observe the entire fleet before checking any departure. A released
+        # prefix cannot be reclaimed, even if a later pose moves backwards.
+        for i, pose in enumerate(poses):
+            if self.driving[i]:
+                k = self.completed[i]
+                a, b = self.routes[i]["points"][k:k + 2]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                along = ((pose[0] - a[0]) * dx + (pose[1] - a[1]) * dy) / (dx*dx + dy*dy)
+                self.progress[i] = max(self.progress[i], min(along, 1.0))
+                suffix = interpolate(a, b, self.progress[i])
+                if point_segment_distance(pose[:2], suffix, b) > TRACKING_LIMIT:
+                    raise RuntimeError(f"Robot {i + 1} left its remaining drive segment.")
+
         dt = PERIOD if self.last_time is None else elapsed - self.last_time
         commands = [
             self._command(i, pose, elapsed, dt) for i, pose in enumerate(poses)
@@ -57,6 +72,12 @@ class TimedFleet:
         self.previous_poses = tuple(poses)
         self.last_time = elapsed
         return commands
+
+    def _released(self, other, count, fraction=None):
+        if self.completed[other] >= count:
+            return True
+        return (fraction is not None and self.completed[other] == count - 1
+                and self.driving[other] and self.progress[other] >= fraction)
 
     def _command(self, i, pose, elapsed, dt):
         route = self.routes[i]
@@ -84,7 +105,7 @@ class TimedFleet:
             if abs(error) > HEADING_TOLERANCE or abs(angular) > YAW_ACCEL * dt:
                 return 0.0, rate_command(error, angular, YAW_RATE, YAW_ACCEL, dt)
             if elapsed < leg["start"] or any(
-                self.completed[other] < required for other, required in leg["requires"]
+                not self._released(*gate) for gate in leg["requires"]
             ):
                 return STOP
             self.driving[i] = True
@@ -99,6 +120,7 @@ class TimedFleet:
             if self.previous_poses is not None:
                 measured = math.dist(position, self.previous_poses[i][:2]) / dt
                 if measured <= STOPPED_SPEED:
+                    self.progress[i] = 0.0
                     self.completed[i] += 1
                     self.driving[i] = False
                     if self.completed[i] == len(route["legs"]):

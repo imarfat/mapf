@@ -25,3 +25,15 @@ def motion_times(points, yaw):
         angle = abs(math.remainder(heading - yaw, math.tau))
         yield duration(angle, YAW_RATE, YAW_ACCEL), duration(math.dist(a, b), SPEED, ACCEL)
         yaw = heading
+
+
+def drive_elapsed(length, fraction):
+    """Time to reach a fraction of a rest-to-rest drive, without stopping there."""
+    peak = min(SPEED, math.sqrt(ACCEL * length))
+    ramp_distance = peak**2 / (2 * ACCEL)
+    distance = length * fraction
+    if distance <= ramp_distance:
+        return math.sqrt(2 * distance / ACCEL)
+    if length - distance <= ramp_distance:
+        return duration(length, SPEED, ACCEL) - math.sqrt(2 * (length - distance) / ACCEL)
+    return distance / peak + peak / (2 * ACCEL)

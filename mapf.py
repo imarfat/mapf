@@ -9,10 +9,11 @@ from itertools import combinations, pairwise, product
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 
+from conflict_search import search
 from mapf_common import Grid, PATHS_FILE, load_config, spawn_pose
 from routes import ROUTING, SHORTCUTS, candidate_routes
-from reservations import alternatives
-from timing import motion_times
+from reservations import alternatives, release_fraction
+from timing import drive_elapsed, motion_times
 from validate_paths import validate
 
 
@@ -37,7 +38,7 @@ def score(arrivals, routes):
     return max(arrivals), sum(arrivals), sum(route.length for route in routes)
 
 
-def earliest(routes, edges):
+def earliest(routes, edges, checkpoint=release_fraction):
     graph = TopologicalSorter()
     gates = {}
     for i, route in enumerate(routes):
@@ -56,16 +57,25 @@ def earliest(routes, edges):
             start = (legs[i][k - 1]['end'] if k else 0.0) + turn
             requires = []
             for other, step in gates.get((i, k), ()):
-                start = max(start, legs[other][step]['end'])
-                requires.append([other, step + 1])
+                source = legs[other][step]
+                gate = [other, step + 1]
+                release = source['end']
+                a, b = routes[other].points[step:step + 2]
+                c, d = routes[i].points[k:k + 2]
+                fraction = checkpoint(a, b, c, d)
+                if fraction < 1:
+                    gate.append(fraction)
+                    release = source['start'] + drive_elapsed(math.dist(a, b), fraction)
+                start = max(start, release)
+                requires.append(gate)
             legs[i][k] = dict(start=start, end=start + drive, turn=turn, requires=requires)
     except CycleError:
         return None
     return legs
 
 
-def solve(config, limit=8, routing="distance", shortcut="greedy"):
-    return schedule(config, route_libraries(config, limit, routing, shortcut))
+def solve(config, limit=8, routing="distance", shortcut="greedy", solver="conflict"):
+    return schedule(config, route_libraries(config, limit, routing, shortcut), solver)
 
 
 def route_libraries(config, limit, routing, shortcut):
@@ -84,7 +94,27 @@ def route_libraries(config, limit, routing, shortcut):
     return libraries
 
 
-def schedule(config, libraries):
+def schedule(config, libraries, solver="conflict"):
+    if solver == "exhaustive":
+        return exhaustive_schedule(config, libraries)
+    if solver not in ("conflict", "makespan"):
+        raise ValueError(f"Unknown solver: {solver}")
+    result = search(libraries, earliest, makespan_only=solver == "makespan")
+    if result is None:
+        raise ValueError("No compatible schedule in this route library. Try a larger --candidates value.")
+    routes, legs = result
+    arrivals = [moves[-1]['end'] if moves else 0.0 for moves in legs]
+    plan = dict(config=config, makespan=max(arrivals), routes=[
+        dict(points=route.points, legs=moves, arrival=arrival)
+        for route, moves, arrival in zip(routes, legs, arrivals)
+    ])
+    validate(config, plan)
+    return plan
+
+
+def exhaustive_schedule(config, libraries):
+    checkpoint = lru_cache(maxsize=4096)(release_fraction)
+
     def lower_bound(routes):
         return score([r.solo for r in routes], routes)
 
@@ -109,7 +139,7 @@ def schedule(config, libraries):
             if edges in seen:
                 continue
             seen.add(edges)
-            legs = earliest(routes, edges)
+            legs = earliest(routes, edges, checkpoint)
             if legs is None:
                 continue
             arrivals = [moves[-1]['end'] if moves else 0.0 for moves in legs]
@@ -133,6 +163,8 @@ def schedule(config, libraries):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--solver', choices=('conflict', 'makespan', 'exhaustive'), default='conflict',
+                        help='Conflict search (default), makespan without tie-breaks, or exhaustive reference')
     parser.add_argument('--routing', choices=ROUTING, default='distance',
                         help='Seed route search (default: distance)')
     parser.add_argument('--shortcut', choices=SHORTCUTS, default='greedy',
@@ -142,7 +174,7 @@ def main():
     args = parser.parse_args()
     if args.candidates < 1:
         parser.error('--candidates must be positive')
-    plan = solve(load_config(), args.candidates, args.routing, args.shortcut)
+    plan = solve(load_config(), args.candidates, args.routing, args.shortcut, args.solver)
     with NamedTemporaryFile('w', dir=PATHS_FILE.parent, delete=False) as output:
         json.dump(plan, output, indent=2, allow_nan=False)
         output.write('\n')

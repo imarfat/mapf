@@ -10,3 +10,7 @@ plan.png
 *.tex
 *.pdf
 *.synctex.gz
+
+# Local experiments and regression fixtures
+/tests/
+/movingai/

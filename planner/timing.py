@@ -2,7 +2,7 @@
 import math
 from itertools import pairwise
 
-from mapf_common import MIN_ROBOT_SEPARATION
+from planner.common import MIN_ROBOT_SEPARATION
 
 SPEED = 1.0
 ACCEL = 0.6

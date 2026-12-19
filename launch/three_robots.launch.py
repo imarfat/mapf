@@ -50,7 +50,7 @@ def continue_when_ready(process, actions, failure_reason):
 
 
 def launch_warehouse(context):
-    from mapf_common import Grid, load_config, spawn_pose
+    from planner.common import Grid, load_config, spawn_pose
 
     setup_root = Path(LaunchConfiguration("setup_root").perform(context)).expanduser().resolve()
     generate = LaunchConfiguration("generate").perform(context)
@@ -62,7 +62,7 @@ def launch_warehouse(context):
     clearpath_launch = Path(get_package_share_directory("clearpath_gz")) / "launch"
 
     if not robots:
-        raise ValueError("map_config.json must define at least one robot.")
+        raise ValueError("config/map_config.json must define at least one robot.")
 
     startup = []
     for index, robot in enumerate(robots, start=1):

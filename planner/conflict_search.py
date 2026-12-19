@@ -4,8 +4,8 @@ from functools import lru_cache
 from itertools import combinations
 import math
 
-from reservations import alternatives, overlap, release_fraction
-from timing import drive_elapsed
+from planner.reservations import alternatives, overlap, release_fraction
+from planner.timing import drive_elapsed
 
 
 def search(libraries, earliest, *, makespan_only=False):

@@ -2,8 +2,8 @@
 from itertools import product
 from typing import NamedTuple
 
-from mapf_common import segment_distance
-from timing import CLEARANCE
+from planner.common import segment_distance
+from planner.timing import CLEARANCE
 
 
 class Reservation(NamedTuple):

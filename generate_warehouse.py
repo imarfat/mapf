@@ -1,11 +1,10 @@
 """Generate the Gazebo world from the same grid used by the planner."""
+import argparse
 
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ament_index_python.packages import get_package_share_directory
-
-from mapf_common import Grid, PROJECT_DIR, load_config
+from planner.common import Grid, PROJECT_DIR, load_config
 
 OUTPUT = PROJECT_DIR / "worlds" / "mapf_warehouse.sdf"
 
@@ -31,6 +30,8 @@ def add_box(world, name, center, size, colors, *, collidable=True):
 
 
 def main():
+    from ament_index_python.packages import get_package_share_directory
+
     config = load_config()
     grid = Grid(**config["grid"])
     cell = grid.cell_size
@@ -81,4 +82,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

@@ -5,9 +5,9 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-PROJECT_DIR = Path(__file__).resolve().parent
-CONFIG_FILE = PROJECT_DIR / "map_config.json"
-PATHS_FILE = PROJECT_DIR / "mapf_paths.json"
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+CONFIG_FILE = PROJECT_DIR / "config" / "map_config.json"
+PATHS_FILE = PROJECT_DIR / "plans" / "mapf_paths.json"
 
 MIN_ROBOT_SEPARATION = 1.5
 
@@ -70,7 +70,7 @@ def segment_distance(a, b, c, d):
 
 
 def load_plan(config):
-    from validate_paths import validate
+    from planner.validation import validate
 
     plan = json.loads(PATHS_FILE.read_text())
     validate(config, plan)

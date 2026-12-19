@@ -1,23 +1,42 @@
-# Husky MAPF · Makespan
+# Makespan-optimal MAPF
 
-The planner minimizes the predicted time to the last arrival for a fleet of robots. The included Gazebo example uses three Husky A300 robots. Each robot pivots, accelerates, drives and brakes to rest at selected waypoints. The planner uses straight lines at any heading, with explicit release conditions when robots share space.
+This multi-agent path finding (MAPF) planner coordinates robots to minimize **makespan**, the time when the last robot reaches its goal. A completed search is optimal within the generated candidate routes and reservation rules. The included warehouse example uses three Husky A300 robots.
 
-## Try the included map offline
+## Quick start
 
-From this directory, run the following with Python 3.10 or later. Only the plot needs Matplotlib.
+Run these commands from the project root with Python 3.10 or later. The included plan is ready to validate and simulate without ROS or Gazebo.
 
 ```bash
-python3 mapf.py
+python3 mapf.py help
 python3 validate_paths.py
 python3 simulate.py
-python3 mapf_visualizer.py --save plan.png
 ```
 
-The planner saves a timed plan in `mapf_paths.json`. The visualizer plots the selected routes and their predicted timeline. The offline run feeds the same controller synthetic poses every 50 ms with 120 ms first-order drive lag. Gazebo has its own physics and measured timing.
+The included plan has a predicted makespan of **40.80 s** and an offline makespan of **41.30 s**. To regenerate it and save a plot, run the following commands. Only the plot requires Matplotlib.
+
+```bash
+python3 mapf.py --routing time --shortcut none
+python3 visualizer.py --save plan.png
+```
+
+Running `python3 mapf.py` without flags replaces the saved plan using distance routing and greedy shortcutting. Use `--help` on any command-line script to see its options.
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| [mapf.py](mapf.py) | Generate candidate routes, schedule the fleet and save the validated plan |
+| [planner/](planner/) | Geometry, routing, motion profiles, conflict search, reservations and validation |
+| [config/map_config.json](config/map_config.json) | Warehouse geometry, robot starts, headings and goals |
+| [plans/mapf_paths.json](plans/mapf_paths.json) | Saved waypoints, drive times and release dependencies |
+| [validate_paths.py](validate_paths.py) and [simulate.py](simulate.py) | Check the saved plan and run the controller offline |
+| [visualizer.py](visualizer.py) | Export a route plot and timeline or display live Gazebo poses |
+| [controller.py](controller.py) and [gazebo.py](gazebo.py) | Execute the schedule and read robot poses |
+| [generate_warehouse.py](generate_warehouse.py), [launch/](launch/) and [worlds/](worlds/) | Generate and launch the Gazebo warehouse |
 
 ## How it chooses a plan
 
-The default command is equivalent to the first example below. Each planning command replaces `mapf_paths.json` after validation.
+The default command is equivalent to the first example below. Each planning command replaces `plans/mapf_paths.json` after validation.
 
 ```bash
 python3 mapf.py --routing distance --shortcut greedy --candidates 8
@@ -31,7 +50,7 @@ python3 mapf.py --routing hybrid --shortcut greedy --candidates 12
 | `--solver makespan` | Prove the minimum predicted makespan in the same libraries. Skip tie-breaking by total arrival time and distance. |
 | `--solver exhaustive` | Reference solver. Sort the full product of candidate routes before searching orders. Use only on small libraries. |
 | `--routing distance` | Dijkstra minimizes Euclidean path length, breaking ties by drive count. |
-| `--routing time` | Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `timing.py`. |
+| `--routing time` | Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `planner/timing.py`. |
 | `--routing hybrid` | Combine the two seed sets and remove duplicates. |
 | `--candidates N` | Keep up to N diverse seeds per robot per strategy before adding bend variants. Hybrid can therefore start with up to 2N seeds per robot. |
 | `--shortcut none` | Keep the seeds and alternate right-angle bends without simplifying them. |
@@ -45,21 +64,17 @@ The conflict-driven solver starts with the fastest solo route for each robot. An
 
 The scheduler rechecks pairs only when one of their routes or timings changes. For an open route choice against a fixed neighbour, it bounds unavoidable waiting across every remaining candidate. It tries a deadline 5% above the largest minimum solo time for up to 4,000 nodes. If it finds no feasible plan within this trial, it restarts without the deadline. The trial never relaxes optimality.
 
-The included plan was generated with `python3 mapf.py --routing time --shortcut none`. It has a predicted makespan of 40.80 s. Running `python3 mapf.py` without options uses distance routing and greedy shortcutting and replaces that plan.
-
 ## Waypoint and drive reservations
 
 A waiting or pivoting robot reserves its centre point. A moving robot reserves its remaining segment. For each conflict order the planner finds the earliest point after which **all** of that remaining segment is at least 1.70 m from the other robot's **entire** next drive. It computes the arrival time at this virtual checkpoint using the acceleration, cruise and braking phases of the original drive. The robot continues without an extra stop. If the endpoint is too close, completion and the separate waypoint constraints still apply. Holds, starts and parked goals stay protected.
 
-In `mapf_paths.json`, a `requires` entry `[robot, drive]` uses a zero-based robot index and one-based drive number and requires measured completion. A third value gives the required fraction of that drive. Existing two-value plans remain valid. Regenerate plans after changing geometry or motion limits and use the updated validator and controller together.
+In `plans/mapf_paths.json`, a `requires` entry `[robot, drive]` uses a zero-based robot index and one-based drive number and requires measured completion. A third value gives the required fraction of that drive. Existing two-value plans remain valid. Regenerate plans after changing geometry or motion limits and use the updated validator and controller together.
 
 Before departure the controller checks alignment, scheduled time and all measured releases. It projects each moving robot's centre onto its current drive, remembers the greatest fraction reached and checks the 0.10 m tracking bound against the remaining segment. Excessive retreat or lateral deviation interrupts execution. This relies on bounded tracking between samples. A sampled minimum alone cannot guarantee continuous separation.
 
 For time routing without shortcutting, the whole-drive baseline gave 42.548 s predicted and 43.10 s offline. Keeping those routes and using checkpoints gives 40.899 s and 41.40 s. After replanning, Husky 3 drives directly from (6.5, −1.5) to (2, −11.5). At 17% progress it releases Husky 1's eastbound drive. The planned release is at 20.083 s and offline departure occurs at 20.35 s. Offline makespan falls to 41.30 s and minimum sampled separation changes from 1.955 m to 1.820 m.
 
-Run `python3 -m unittest -v` for the reservation and shortcutting tests. The older `baseline_paths.json` is a regression fixture.
-
-## Requirements
+## Gazebo requirements
 
 Use Ubuntu 24.04 with ROS 2 Jazzy and Gazebo Harmonic. With the ROS 2 apt repository configured, install the simulator and Python dependencies.
 
@@ -72,11 +87,11 @@ See the [Clearpath simulator installation guide](https://docs.clearpathrobotics.
 
 ## Change the warehouse
 
-Edit `map_config.json`. Cell (1, 1) is centred at the origin. Columns increase along x and rows along negative y. After changing the floor or shelves, regenerate the world with `/usr/bin/python3 generate_warehouse.py`. Rerun planning and validation after any map or robot changes.
+Edit `config/map_config.json`. Cell (1, 1) is centred at the origin. Columns increase along x and rows along negative y. After changing the floor or shelves, regenerate the world with `/usr/bin/python3 generate_warehouse.py`. Rerun planning and validation after any map or robot changes.
 
 ## Launch the warehouse
 
-The [project launcher](launch/three_robots.launch.py) starts Gazebo through Clearpath's `clearpath_gz` package. Once the simulation clock is available, it spawns the robots one at a time and waits for drive odometry from each robot before spawning the next. Each robot spawns at the centre of its `start` cell in `map_config.json`. Set `spawn_yaw` in radians to change its starting heading. After changing a start or goal cell, rerun `mapf.py` and restart the simulation.
+The [project launcher](launch/three_robots.launch.py) starts Gazebo through Clearpath's `clearpath_gz` package. Once the simulation clock is available, it spawns the robots one at a time and waits for drive odometry from each robot before spawning the next. Each robot spawns at the centre of its `start` cell in `config/map_config.json`. Set `spawn_yaw` in radians to change its starting heading. After changing a start or goal cell, rerun `mapf.py` and restart the simulation.
 
 If you already have generated Clearpath configurations under `~/clearpath_sim/robot1`, `robot2`, and `robot3`, run:
 
@@ -98,20 +113,20 @@ done
 ros2 launch launch/three_robots.launch.py generate:=true
 ```
 
-The `robot1`, `robot2`, and `robot3` directories follow the order of the robots in `map_config.json`. Clearpath writes the generated launch and parameter files under the local setup directory. Use `setup_root:=/path/to/clearpath_sim` for another setup directory or `headless:=true` to run without the Gazebo window. Use `generate:=true` on a fresh setup or after changing the local robot YAML files. The default reuses the generated files.
+The `robot1`, `robot2`, and `robot3` directories follow the order of the robots in `config/map_config.json`. Clearpath writes the generated launch and parameter files under the local setup directory. Use `setup_root:=/path/to/clearpath_sim` for another setup directory or `headless:=true` to run without the Gazebo window. Use `generate:=true` on a fresh setup or after changing the local robot YAML files. The default reuses the generated files.
 
 ## Run in Gazebo
 
 Start the visualizer in a second sourced terminal and wait for all three robot markers at their starts.
 
 ```bash
-/usr/bin/python3 mapf_visualizer.py
+/usr/bin/python3 visualizer.py
 ```
 
-In a third sourced terminal start the timed controller.
+In a third sourced terminal, run the controller with `--arm` to enable motion. Without this flag it monitors readiness only.
 
 ```bash
-/usr/bin/python3 mapf_controller.py --arm
+/usr/bin/python3 controller.py --arm
 ```
 
-Ctrl+C sends zero velocities. Restart the simulation before replaying a plan. The optional speed and rounding flags from the grid demo are superseded by the timing model here.
+Ctrl+C sends zero velocities. Restart the simulation before replaying a plan.

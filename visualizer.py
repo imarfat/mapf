@@ -4,11 +4,7 @@
 import argparse
 import math
 
-import matplotlib
-from matplotlib.lines import Line2D
-from matplotlib.patches import Patch, Rectangle
-
-from mapf_common import Grid, load_config, load_plan
+from planner.common import Grid, load_config, load_plan
 
 COLORS = ("#2165AB", "#C85519", "#07836C", "#7853A3", "#9E3560", "#79601B")
 INK = "#26374A"
@@ -17,6 +13,9 @@ GRID = "#DEE5EA"
 
 
 def draw_map(ax, config, routes):
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Rectangle
+
     grid = Grid(**config["grid"])
     cell = grid.cell_size
     left, top = grid.to_world(1, 1)
@@ -58,6 +57,8 @@ def draw_map(ax, config, routes):
 
 
 def draw_schedule(ax, robots, plan):
+    from matplotlib.patches import Patch
+
     makespan = plan["makespan"]
     ax.set_xlim(0, max(1.0, makespan) * 1.13)
     ax.set_ylim(len(robots) - 0.5, -0.5)
@@ -95,7 +96,7 @@ def draw_schedule(ax, robots, plan):
 
 def show_live(plt, fig, ax, robots):
     from matplotlib.animation import FuncAnimation
-    from mapf_gazebo import WorldPoses
+    from gazebo import WorldPoses
 
     markers = []
     for index, robot in enumerate(robots):
@@ -139,6 +140,7 @@ def main(args=None):
     parser.add_argument("--save", metavar="FILE", help="Save a plan figure offline, e.g. plan.png.")
     options = parser.parse_args(args)
     if options.save:
+        import matplotlib
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 

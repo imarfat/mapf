@@ -1,5 +1,6 @@
 """Minimize the last arrival over candidate routes and conflict orderings."""
 import argparse
+import sys
 import json
 import math
 from dataclasses import dataclass
@@ -9,12 +10,12 @@ from itertools import combinations, pairwise, product
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 
-from conflict_search import search
-from mapf_common import Grid, PATHS_FILE, load_config, spawn_pose
-from routes import ROUTING, SHORTCUTS, candidate_routes
-from reservations import alternatives, release_fraction
-from timing import drive_elapsed, motion_times
-from validate_paths import validate
+from planner.conflict_search import search
+from planner.common import Grid, PATHS_FILE, load_config, spawn_pose
+from planner.routes import ROUTING, SHORTCUTS, candidate_routes
+from planner.reservations import alternatives, release_fraction
+from planner.timing import drive_elapsed, motion_times
+from planner.validation import validate
 
 
 @dataclass
@@ -162,15 +163,38 @@ def exhaustive_schedule(config, libraries):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--solver', choices=('conflict', 'makespan', 'exhaustive'), default='conflict',
-                        help='Conflict search (default), makespan without tie-breaks, or exhaustive reference')
-    parser.add_argument('--routing', choices=ROUTING, default='distance',
-                        help='Seed route search (default: distance)')
-    parser.add_argument('--shortcut', choices=SHORTCUTS, default='greedy',
-                        help='Waypoint simplification (default: greedy)')
-    parser.add_argument('--candidates', type=int, default=8,
-                        help='Maximum seeds per robot per routing strategy (default: 8)')
+    parser = argparse.ArgumentParser(
+        add_help=False,
+        description="Plan routes from config/map_config.json and replace plans/mapf_paths.json.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Offline tools
+  python3 validate_paths.py                    Check the saved plan
+  python3 simulate.py                          Simulate the saved plan
+  python3 visualizer.py --save plan.png        Export a figure
+
+Gazebo tools
+  python3 generate_warehouse.py                Rebuild the world after map edits
+  ros2 launch launch/three_robots.launch.py    Start Gazebo
+  python3 visualizer.py                        View live poses
+  python3 controller.py                        Monitor without moving
+  python3 controller.py --arm                  Execute the saved plan in Gazebo
+
+Use --help on any of these Python commands for details.""")
+    parser.add_argument('-h', '--help', action='help', help=argparse.SUPPRESS)
+    routes = parser.add_argument_group('Route choices')
+    routes.add_argument('--routing', choices=ROUTING, default='distance',
+                        help='Rank routes by distance (default), solo travel time, or both (hybrid).')
+    routes.add_argument('--shortcut', choices=SHORTCUTS, default='greedy',
+                        help='Add shortcut routes (greedy, default) or keep only the original variants (none).')
+    advanced = parser.add_argument_group('Advanced planning')
+    advanced.add_argument('--candidates', type=int, default=8, metavar='N',
+                          help='Seed routes per robot per strategy (default 8). Larger libraries can slow planning.')
+    advanced.add_argument('--solver', choices=('conflict', 'makespan', 'exhaustive'), default='conflict',
+                          help='Use conflict search (default), skip tie-breaks (makespan), or enumerate route combinations (exhaustive).')
+    if sys.argv[1:] == ['help']:
+        parser.print_help()
+        return
     args = parser.parse_args()
     if args.candidates < 1:
         parser.error('--candidates must be positive')

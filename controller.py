@@ -7,9 +7,9 @@ import signal
 from contextlib import ExitStack
 from itertools import combinations
 
-from mapf_common import MIN_ROBOT_SEPARATION, load_config, load_plan, point_segment_distance
-from reservations import interpolate
-from timing import ACCEL, POSITION_TOLERANCE, SPEED, TRACKING_LIMIT, YAW_ACCEL, YAW_RATE
+from planner.common import MIN_ROBOT_SEPARATION, load_config, load_plan, point_segment_distance
+from planner.reservations import interpolate
+from planner.timing import ACCEL, POSITION_TOLERANCE, SPEED, TRACKING_LIMIT, YAW_ACCEL, YAW_RATE
 
 PERIOD = 0.05  # simulation seconds
 HEADING_TOLERANCE = 0.025  # rad
@@ -137,7 +137,7 @@ class TimedFleet:
 
 def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arm", action="store_true", help="Enable motion in Gazebo.")
+    parser.add_argument("--arm", action="store_true", help="Execute the saved plan in Gazebo. Without this flag the controller only monitors readiness.")
     options, ros_args = parser.parse_known_args(args)
     config = load_config()
     robots = config["robots"]
@@ -155,7 +155,7 @@ def main(args=None):
     from rclpy.qos import qos_profile_sensor_data
     from rclpy.signals import SignalHandlerOptions
 
-    from mapf_gazebo import WorldPoses
+    from gazebo import WorldPoses
 
     stop_requested = False
 

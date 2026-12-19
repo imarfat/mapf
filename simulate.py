@@ -1,9 +1,10 @@
 """Exercise the actual feedback controller offline with a simple drive lag model."""
+import argparse
 import math
 from itertools import combinations
 
-from mapf_common import Grid, load_config, load_plan, spawn_pose
-from mapf_controller import PERIOD, TimedFleet
+from planner.common import Grid, load_config, load_plan, spawn_pose
+from controller import PERIOD, TimedFleet
 
 
 def simulate(config, plan, lag=0.12, gains=None):
@@ -34,6 +35,7 @@ def simulate(config, plan, lag=0.12, gains=None):
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     config = load_config()
     plan = load_plan(config)
     arrivals, separation = simulate(config, plan)

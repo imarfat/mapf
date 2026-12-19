@@ -19,7 +19,7 @@ python3 mapf.py --routing time --shortcut none
 python3 visualizer.py --save plan.png
 ```
 
-Running `python3 mapf.py` without flags replaces the saved plan using distance routing and greedy shortcutting. Use `--help` on any command-line script to see its options.
+Running `python3 mapf.py` without flags replaces the saved plan using time routing and greedy shortcutting. Use `--help` on any command-line script to see its options.
 
 ## Project layout
 
@@ -39,7 +39,7 @@ Running `python3 mapf.py` without flags replaces the saved plan using distance r
 The default command is equivalent to the first example below. Each planning command replaces `plans/mapf_paths.json` after validation.
 
 ```bash
-python3 mapf.py --routing distance --shortcut greedy --candidates 8
+python3 mapf.py --routing time --shortcut greedy --candidates 8
 python3 mapf.py --routing time --shortcut none
 python3 mapf.py --routing hybrid --shortcut greedy --candidates 12
 ```
@@ -50,11 +50,13 @@ python3 mapf.py --routing hybrid --shortcut greedy --candidates 12
 | `--solver makespan` | Prove the minimum predicted makespan in the same libraries. Skip tie-breaking by total arrival time and distance. |
 | `--solver exhaustive` | Reference solver. Sort the full product of candidate routes before searching orders. Use only on small libraries. |
 | `--routing distance` | Dijkstra minimizes Euclidean path length, breaking ties by drive count. |
-| `--routing time` | Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `planner/timing.py`. |
+| `--routing time` | Default. Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `planner/timing.py`. |
 | `--routing hybrid` | Combine the two seed sets and remove duplicates. |
 | `--candidates N` | Keep up to N diverse seeds per robot per strategy before adding bend variants. Hybrid can therefore start with up to 2N seeds per robot. |
 | `--shortcut none` | Keep the seeds and alternate right-angle bends without simplifying them. |
 | `--shortcut greedy` | Also try one simplification per route by repeatedly driving to the last visible waypoint in route order. Keep the originals for waiting and remove duplicates. |
+
+The planner caches visible edges and lengths between common waypoints for the latest map. Each robot adds its own start and goal without changing the shared graph.
 
 Time routing stores the incoming directed edge at each vertex. A drive costs the time to pivot from the previous heading plus the time to accelerate, travel and brake. The reverse search starts at zero on all edges entering the goal, with no final orientation required. It traverses transitions backwards using their forward costs. Matching the two searches on the same incoming edge charges the turn at an intermediate vertex exactly once. The seed ranking uses solo time, so it cannot anticipate waits imposed by other robots.
 
@@ -62,7 +64,7 @@ The planner minimizes the latest arrival, then total arrival time, then distance
 
 The conflict-driven solver starts with the fastest solo route for each robot. An unresolved crossing creates branches for changing either route or keeping both and imposing a permitted order. A committed order fixes the routes of both participants. The planner propagates delays along the affected dependencies and checks the winning schedule by full topological recomputation. An order that needs no wait still becomes an executable gate.
 
-The scheduler rechecks pairs only when one of their routes or timings changes. For an open route choice against a fixed neighbour, it bounds unavoidable waiting across every remaining candidate. It tries a deadline 5% above the largest minimum solo time for up to 4,000 nodes. If it finds no feasible plan within this trial, it restarts without the deadline. The trial never relaxes optimality.
+The scheduler rechecks pairs only when one of their routes or timings changes. For an open route choice against a fixed neighbour, it bounds unavoidable waiting across every remaining candidate. For fleets of three or more, it solves each initially conflicting pair in isolation over both full route libraries. The largest of the solo minima and pair makespans bounds the fleet makespan from below. It tries a deadline 5% above this bound for up to 4,000 nodes. If it finds no feasible plan within this trial, it restarts without the deadline. The trial never relaxes optimality.
 
 ## Waypoint and drive reservations
 

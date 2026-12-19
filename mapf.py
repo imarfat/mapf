@@ -12,7 +12,7 @@ from pathlib import Path
 
 from planner.conflict_search import search
 from planner.common import Grid, PATHS_FILE, load_config, spawn_pose
-from planner.routes import ROUTING, SHORTCUTS, candidate_routes
+from planner.routes import DEFAULT_ROUTING, ROUTING, SHORTCUTS, candidate_routes
 from planner.reservations import alternatives, release_fraction
 from planner.timing import drive_elapsed, motion_times
 from planner.validation import validate
@@ -75,7 +75,7 @@ def earliest(routes, edges, checkpoint=release_fraction):
     return legs
 
 
-def solve(config, limit=8, routing="distance", shortcut="greedy", solver="conflict"):
+def solve(config, limit=8, routing=DEFAULT_ROUTING, shortcut="greedy", solver="conflict"):
     return schedule(config, route_libraries(config, limit, routing, shortcut), solver)
 
 
@@ -183,8 +183,8 @@ Gazebo tools
 Use --help on any of these Python commands for details.""")
     parser.add_argument('-h', '--help', action='help', help=argparse.SUPPRESS)
     routes = parser.add_argument_group('Route choices')
-    routes.add_argument('--routing', choices=ROUTING, default='distance',
-                        help='Rank routes by distance (default), solo travel time, or both (hybrid).')
+    routes.add_argument('--routing', choices=ROUTING, default=DEFAULT_ROUTING,
+                        help='Rank routes by distance, solo travel time (default), or both (hybrid).')
     routes.add_argument('--shortcut', choices=SHORTCUTS, default='greedy',
                         help='Add shortcut routes (greedy, default) or keep only the original variants (none).')
     advanced = parser.add_argument_group('Advanced planning')

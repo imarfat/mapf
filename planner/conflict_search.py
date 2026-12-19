@@ -177,7 +177,7 @@ def search(libraries, earliest, *, makespan_only=False):
             rank = (fixed == 2, len(choices) < 2, priority, -i, -j)
             if critical is None or rank > critical[0]:
                 critical = rank, (i, j, choices)
-        if (max(lower), sum(lower), distance_bound) >= incumbent:
+        if (max(fleet_bound, max(lower)), sum(lower), distance_bound) >= incumbent:
             return None
         return critical[1]
 
@@ -192,15 +192,26 @@ def search(libraries, earliest, *, makespan_only=False):
     locked = frozenset(i for i, lib in enumerate(options) if len(lib) == 1)
     starts = [[timeline(earliest([r], ())[0]) for r in lib] for lib in options]
     first = [row[0] for row in starts]
-    root = (initial, locked, {}, first, {}, range(n))
+    conflicts = refresh(initial, first, {}, range(n))
+    fleet_bound = max(t[-1] for t in first)
+    # A conflict-free pair already attains its solo bound. Solve the others
+    # once over their full libraries, retaining only the strongest bound.
+    # Two-robot searches are the base case and use the solo bound directly.
+    if n > 2:
+        for i, j in conflicts:
+            pair = search([options[i], options[j]], earliest, makespan_only=True)
+            if pair is None:
+                return None
+            fleet_bound = max(fleet_bound, *(timeline(legs)[-1] for legs in pair[1]))
+
+    root = (initial, locked, {}, first, conflicts, ())
     stack = [root]
     best = None
 
     # Try a tight deadline to find a good incumbent early. Without a feasible
     # witness we MUST restart from the root with no deadline, even if the
     # bounded pass exhausts all its branches.
-    solo_bound = max(t[-1] for t in first)
-    incumbent = (solo_bound * 1.05, math.inf, math.inf)
+    incumbent = (fleet_bound * 1.05, math.inf, math.inf)
     remaining = 4000
     while stack or (best is None and incumbent[0] < math.inf):
         if best is None and (not stack or remaining == 0):
@@ -210,11 +221,12 @@ def search(libraries, earliest, *, makespan_only=False):
         indices, locked, following, timelines, previous, changed = stack.pop()
         arrivals = [t[-1] for t in timelines]
         times = max(arrivals), sum(arrivals)
-        if times > incumbent[:2]:
+        bound = max(fleet_bound, times[0]), times[1]
+        if bound > incumbent[:2]:
             continue
         distance_bound = sum((lengths if i in locked else shortest)[i][k]
                              for i, k in enumerate(indices))
-        if (*times, distance_bound) >= incumbent:
+        if (*bound, distance_bound) >= incumbent:
             continue
 
         conflicts = refresh(indices, timelines, previous, changed)
@@ -233,7 +245,7 @@ def search(libraries, earliest, *, makespan_only=False):
                 best = routes, complete
                 incumbent = value
                 if makespan_only:
-                    if value[0] == solo_bound:
+                    if value[0] == fleet_bound:
                         return best
                     # Every node tying this makespan can now be discarded.
                     incumbent = (value[0], -math.inf, -math.inf)

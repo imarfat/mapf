@@ -2,12 +2,14 @@
 
 import heapq
 import math
+from functools import lru_cache
 from itertools import combinations, pairwise, product
 
 from planner.common import Grid, point_segment_distance, segment_distance, spawn_pose
 from planner.timing import ACCEL, SPEED, YAW_ACCEL, YAW_RATE, duration, motion_times
 
 ROUTING = ("distance", "time", "hybrid")
+DEFAULT_ROUTING = "time"
 SHORTCUTS = ("none", "greedy")
 
 
@@ -75,6 +77,42 @@ def _vertices(grid, floor, shelves):
         for col in range(1, grid.cols + 1, stride):
             yield grid.to_world(row, col)
     yield from product(*[(lo + CLEARANCE, hi - CLEARANCE) for lo, hi in floor])
+
+
+@lru_cache(maxsize=1)
+def _static_graph(grid, floor, shelves):
+    """Reuse the latest map's visible edges and lengths across robots."""
+    graph = {}
+    for point in sorted(set(_vertices(grid, floor, shelves))):
+        if _visible(point, point, floor, shelves):
+            graph[point] = {}
+    for a, b in combinations(graph, 2):
+        if _visible(a, b, floor, shelves):
+            graph[a][b] = graph[b][a] = math.dist(a, b)
+
+    return graph
+
+
+def _route_graph(grid, floor, shelves, start, goal):
+    base = _static_graph(grid, floor, shelves)
+    if start in base and goal in base:
+        return base
+
+    # Copy only adjacency lists that gain a neighbour. Endpoints added for
+    # one robot must never become extra waypoints for another.
+    graph = base.copy()
+    for point in (start, goal):
+        if point in base:
+            continue
+        neighbours = {}
+        for other, adjacent in graph.items():
+            if _visible(point, other, floor, shelves):
+                length = neighbours[other] = math.dist(point, other)
+                if adjacent is base.get(other):
+                    graph[other] = adjacent.copy()
+                graph[other][point] = length
+        graph[point] = neighbours
+    return graph
 
 
 def _tree(graph, source):
@@ -219,7 +257,7 @@ def _select_seeds(paths, cost, limit, cell_size):
     return chosen
 
 
-def _seed_routes(config, robot, limit=8, routing="distance"):
+def _seed_routes(config, robot, limit=8, routing=DEFAULT_ROUTING):
     """Offer short alternatives via different aisles or waiting positions."""
     if routing not in ROUTING:
         raise ValueError(f"Unknown routing strategy: {routing}")
@@ -231,13 +269,7 @@ def _seed_routes(config, robot, limit=8, routing="distance"):
     if start == goal:
         return [(start,)]
 
-    graph = {start: {}, goal: {}}
-    for point in sorted(set(_vertices(grid, floor, shelves))):
-        if _visible(point, point, floor, shelves):
-            graph[point] = {}
-    for a, b in combinations(graph, 2):
-        if _visible(a, b, floor, shelves):
-            graph[a][b] = graph[b][a] = math.dist(a, b)
+    graph = _route_graph(grid, floor, tuple(shelves), start, goal)
 
     seeds = []
     if routing in ("distance", "hybrid"):
@@ -277,7 +309,7 @@ def _with_shortcuts(routes, floor, shelves):
     return list(options)
 
 
-def candidate_routes(config, robot, limit=8, routing="distance", shortcut="greedy"):
+def candidate_routes(config, robot, limit=8, routing=DEFAULT_ROUTING, shortcut="greedy"):
     """Try axis-aligned waiting positions, then shortcut seeds and bend variants."""
     if shortcut not in SHORTCUTS:
         raise ValueError(f"Unknown shortcut strategy: {shortcut}")

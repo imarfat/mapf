@@ -12,7 +12,7 @@ python3 validate_paths.py
 python3 simulate.py
 ```
 
-The included plan has a predicted makespan of **40.80 s** and an offline makespan of **41.30 s**. To regenerate it and save a plot, run the following commands. Only the plot requires Matplotlib.
+The checked-in plan predates waypoint refinement (40.80 s predicted, 41.30 s offline). Running the planner below generates the refined plan with a predicted makespan of **39.18 s** and an offline makespan of **39.70 s**. Only the plot requires Matplotlib.
 
 ```bash
 python3 mapf.py --routing time --shortcut none
@@ -26,7 +26,7 @@ Running `python3 mapf.py` without flags replaces the saved plan using time routi
 | Path | Purpose |
 |---|---|
 | [mapf.py](mapf.py) | Generate candidate routes, schedule the fleet and save the validated plan |
-| [planner/](planner/) | Geometry, routing, motion profiles, conflict search, reservations and validation |
+| [planner/](planner/) | Geometry, routing, waypoint refinement, motion profiles, conflict search, reservations and validation |
 | [config/map_config.json](config/map_config.json) | Warehouse geometry, robot starts, headings and goals |
 | [plans/mapf_paths.json](plans/mapf_paths.json) | Saved waypoints, drive times and release dependencies |
 | [validate_paths.py](validate_paths.py) and [simulate.py](simulate.py) | Check the saved plan and run the controller offline |
@@ -78,6 +78,8 @@ The planner caches visible edges and lengths between common waypoints for the la
 
 Time routing stores the incoming directed edge at each vertex. A drive costs the time to pivot from the previous heading plus the time to accelerate, travel and brake. The reverse search starts at zero on all edges entering the goal, with no final orientation required. It traverses transitions backwards using their forward costs. Matching the two searches on the same incoming edge charges the turn at an intermediate vertex exactly once. The seed ranking uses solo time, so it cannot anticipate waits imposed by other robots.
 
+Waypoint refinement runs automatically. The planner first finds a minimum-makespan schedule and traces the drives and releases that determine the last arrival. It tries moving intermediate waypoints in eight directions, halving the step from half a cell to 1/32 of a cell. It checks clearance and retimes each proposal under the existing orders. The final solver can choose among all original routes and at most one refined route per robot, with fresh crossing orders.
+
 Optimality is limited to the generated routes and the planner’s conservative reservations. A route may be excluded by the candidate limit or the requirement to clear the entire next drive before departure. A failed search does not establish physical infeasibility.
 
 The conflict-driven solver starts with the fastest solo route for each robot. An unresolved crossing creates branches for changing either route or keeping both and imposing a permitted order. A committed order fixes the routes of both participants. The planner propagates delays along the affected dependencies and checks the winning schedule by full topological recomputation. An order that needs no wait still becomes an executable gate.
@@ -92,7 +94,9 @@ In `plans/mapf_paths.json`, a `requires` entry `[robot, drive]` uses a zero-base
 
 Before departure the controller checks alignment, scheduled time and all measured releases. It projects each moving robot's centre onto its current drive, remembers the greatest fraction reached and checks the 0.10 m tracking bound against the remaining segment. Excessive retreat or lateral deviation interrupts execution. This relies on bounded tracking between samples. A sampled minimum alone cannot guarantee continuous separation.
 
-For time routing without shortcutting, the whole-drive baseline gave 42.548 s predicted and 43.10 s offline. Keeping those routes and using checkpoints gives 40.899 s and 41.40 s. After replanning, Husky 3 drives directly from (6.5, −1.5) to (2, −11.5). At 17% progress it releases Husky 1's eastbound drive. The planned release is at 20.083 s and offline departure occurs at 20.35 s. Offline makespan falls to 41.30 s and minimum sampled separation changes from 1.955 m to 1.820 m.
+Before waypoint refinement, using time routing without shortcutting, the whole-drive baseline gave 42.548 s predicted and 43.10 s offline. Keeping those routes and using checkpoints gives 40.899 s and 41.40 s. After replanning, Husky 3 drives directly from (6.5, −1.5) to (2, −11.5). At 17% progress it releases Husky 1's eastbound drive. The planned release is at 20.083 s and offline departure occurs at 20.35 s. Offline makespan falls to 41.30 s and minimum sampled separation changes from 1.955 m to 1.820 m.
+
+Refining the turns of Husky 1 and Husky 3 moves the planned release to 19.301 s. The offline makespan falls to 39.70 s, with a minimum sampled separation of 1.706 m. The sampled distances do not establish continuous clearance.
 
 ## Gazebo requirements
 

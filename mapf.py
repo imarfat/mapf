@@ -13,9 +13,13 @@ from pathlib import Path
 from planner.conflict_search import search
 from planner.common import Grid, PATHS_FILE, load_config, spawn_pose
 from planner.routes import DEFAULT_ROUTING, ROUTING, SHORTCUTS, candidate_routes
+from planner.refinement import refine
 from planner.reservations import alternatives, release_fraction
 from planner.timing import drive_elapsed, motion_times
 from planner.validation import validate
+
+
+NO_SCHEDULE = "No compatible schedule in this route library. Try a larger --candidates value."
 
 
 @dataclass
@@ -76,7 +80,20 @@ def earliest(routes, edges, checkpoint=release_fraction):
 
 
 def solve(config, limit=8, routing=DEFAULT_ROUTING, shortcut="greedy", solver="conflict"):
-    return schedule(config, route_libraries(config, limit, routing, shortcut), solver)
+    libraries = route_libraries(config, limit, routing, shortcut)
+    # All solver modes refine the same initial schedule, so they compare
+    # the same final libraries. Only the last search needs tie-breaking.
+    initial = search(libraries, earliest, makespan_only=True)
+    if initial is None:
+        raise ValueError(NO_SCHEDULE)
+    expanded = False
+    for lib, route in zip(libraries, refine(config, *initial, earliest)):
+        if route not in lib:
+            lib.append(route)
+            expanded = True
+    if not expanded and solver == "makespan":
+        return _validated_plan(config, *initial)
+    return schedule(config, libraries, solver)
 
 
 def route_libraries(config, limit, routing, shortcut):
@@ -102,8 +119,11 @@ def schedule(config, libraries, solver="conflict"):
         raise ValueError(f"Unknown solver: {solver}")
     result = search(libraries, earliest, makespan_only=solver == "makespan")
     if result is None:
-        raise ValueError("No compatible schedule in this route library. Try a larger --candidates value.")
-    routes, legs = result
+        raise ValueError(NO_SCHEDULE)
+    return _validated_plan(config, *result)
+
+
+def _validated_plan(config, routes, legs):
     arrivals = [moves[-1]['end'] if moves else 0.0 for moves in legs]
     plan = dict(config=config, makespan=max(arrivals), routes=[
         dict(points=route.points, legs=moves, arrival=arrival)
@@ -157,7 +177,7 @@ def exhaustive_schedule(config, libraries):
                 for route, moves, arrival in zip(routes, legs, arrivals)
             ])
     if best is None:
-        raise ValueError("No compatible schedule in this route library. Try a larger --candidates value.")
+        raise ValueError(NO_SCHEDULE)
     validate(config, best)
     return best
 

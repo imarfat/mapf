@@ -39,16 +39,16 @@ Running `python3 mapf.py` without flags replaces the saved plan using time routi
 The default command is equivalent to the first example below. Each planning command replaces `plans/mapf_paths.json` after validation.
 
 ```bash
-python3 mapf.py --routing time --shortcut greedy --candidates 8
+python3 mapf.py --routing time --shortcut greedy --candidates 8 --solver conflict
 python3 mapf.py --routing time --shortcut none
 python3 mapf.py --routing hybrid --shortcut greedy --candidates 12
 ```
 
 | Option | Effect |
 |---|---|
-| `--solver conflict` | Default. Resolve conflicts by changing routes or committing release orders. |
-| `--solver makespan` | Prove the minimum predicted makespan in the same libraries. Skip tie-breaking by total arrival time and distance. |
-| `--solver exhaustive` | Reference solver. Sort the full product of candidate routes before searching orders. Use only on small libraries. |
+| `--solver conflict` | Default. Minimize makespan, then total arrival time, then total distance. |
+| `--solver makespan` | Minimize makespan only. Stop once no remaining branch can finish the fleet earlier. |
+| `--solver exhaustive` | Check the same three objectives as `conflict` by enumerating route combinations. Use only on small libraries. |
 | `--routing distance` | Dijkstra minimizes Euclidean path length, breaking ties by drive count. |
 | `--routing time` | Default. Dijkstra minimizes solo execution time using the spawn yaw, pivots and rest-to-rest drives from `planner/timing.py`. |
 | `--routing hybrid` | Combine the two seed sets and remove duplicates. |
@@ -56,11 +56,29 @@ python3 mapf.py --routing hybrid --shortcut greedy --candidates 12
 | `--shortcut none` | Keep the seeds and alternate right-angle bends without simplifying them. |
 | `--shortcut greedy` | Also try one simplification per route by repeatedly driving to the last visible waypoint in route order. Keep the originals for waiting and remove duplicates. |
 
+### Choosing a solver
+
+`--routing time` ranks routes for each robot travelling alone. `--solver` determines how the planner compares complete fleet schedules. Both `conflict` and `makespan` use the same conflict-driven search and guarantee the same minimum predicted makespan for a given set of candidate routes when the search completes.
+
+Suppose two schedules are tied for the best makespan.
+
+| Schedule | Husky 1 | Husky 2 | Husky 3 | Makespan | Total arrival time |
+|---|---:|---:|---:|---:|---:|
+| A | 40 s | 39 s | 38 s | 40 s | 117 s |
+| B | 40 s | 30 s | 25 s | 40 s | 95 s |
+
+- **`python3 mapf.py`** uses `conflict` and prefers B. If total arrival time also ties, the shorter total distance wins.
+- **`python3 mapf.py --solver makespan`** can return either schedule. If the fleet starts its next task together, both let it start at 40 s.
+
+The difference is how much work remains after finding A. If a branch cannot finish before 40 s, `makespan` can discard it immediately. The default solver must still check whether that branch could improve either tie-breaker. This can take substantially longer when many schedules share the same makespan.
+
+### Route generation and scheduling
+
 The planner caches visible edges and lengths between common waypoints for the latest map. Each robot adds its own start and goal without changing the shared graph.
 
 Time routing stores the incoming directed edge at each vertex. A drive costs the time to pivot from the previous heading plus the time to accelerate, travel and brake. The reverse search starts at zero on all edges entering the goal, with no final orientation required. It traverses transitions backwards using their forward costs. Matching the two searches on the same incoming edge charges the turn at an intermediate vertex exactly once. The seed ranking uses solo time, so it cannot anticipate waits imposed by other robots.
 
-The planner minimizes the latest arrival, then total arrival time, then distance. It searches the generated routes and precedence orders with lower-bound pruning. The result is optimal within this finite set and its conservative reservations. A route may be excluded by the candidate limit or the requirement to clear the entire next drive before departure. A failed search does not establish physical infeasibility.
+Optimality is limited to the generated routes and the planner’s conservative reservations. A route may be excluded by the candidate limit or the requirement to clear the entire next drive before departure. A failed search does not establish physical infeasibility.
 
 The conflict-driven solver starts with the fastest solo route for each robot. An unresolved crossing creates branches for changing either route or keeping both and imposing a permitted order. A committed order fixes the routes of both participants. The planner propagates delays along the affected dependencies and checks the winning schedule by full topological recomputation. An order that needs no wait still becomes an executable gate.
 

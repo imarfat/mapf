@@ -98,51 +98,51 @@ def search(libraries, earliest, *, makespan_only=False):
         return critical or (None, tuple(gates))
 
     @lru_cache(maxsize=65536)
-    def finish(i, a, k, ready):
-        """Earliest finish if drive k cannot depart before ready."""
-        times = options[i][a].times
-        end = ready + times[k][1]
-        for turn, drive in times[k+1:]:
-            end = (end + turn) + drive
-        return end
+    def pair_arrival(i, a, ti, j, b, deadline):
+        """Earliest finish of j on these two routes, or infinity if infeasible.
+
+        Keep i's existing start times as lower bounds. Dropping every other
+        robot and its gates relaxes the problem, so failure proves a conflict.
+        """
+        tj = starts[j][b]
+        if max(ti[-1], tj[-1]) > deadline:
+            return math.inf
+        indices = {i: a, j: b}
+        pending = [({i: ti, j: tj}, {})]
+        best = math.inf
+        while pending:
+            times, links = pending.pop()
+            if times[j][-1] >= best:
+                continue
+            if i < j:
+                priority, choices = check(i, a, times[i], j, b, times[j])
+            else:
+                priority, choices = check(j, b, times[j], i, a, times[i])
+            if priority is None:
+                best = times[j][-1]
+                if best == tj[-1]:
+                    break
+            else:
+                for edge in reversed(choices):
+                    result = propagate(indices, times, links, edge, deadline)
+                    if result is not None:
+                        pending.append(result[:2])
+        return best
 
     @lru_cache(maxsize=32768)
     def constrained(i, a, ti, j, b, deadline):
-        """Bound j across its suffix, given a locked neighbour i.
-
-        If letting j go first already forces i past the incumbent makespan,
-        j must wait. Ignore all other robots and any further delays to i.
-        """
-        lower = math.inf
+        """Find the first supported j route and its library's arrival bound."""
+        first, lower = None, math.inf
         for k in range(b, len(options[j])):
-            tj = starts[j][k]
-            if tj[-1] >= lower or tj[-1] > deadline:
+            solo = starts[j][k][-1]
+            if solo >= lower or solo > deadline:
                 break
-            if i < j:
-                clauses = orders(i, a, j, k)
-            else:
-                clauses = orders(j, k, i, a)
-            bound = tj[-1]
-            for clause in clauses:
-                earliest_j = math.inf
-                for (u, step), (v, m) in clause:
-                    src, dst, x, y = (a, k, ti, tj) if u == i else (k, a, tj, ti)
-                    r, t = options[u][src], options[v][dst]
-                    ready = x[step] + travel(r, step, t, m)
-                    if ready <= y[m]:
-                        earliest_j = tj[-1]
-                        break
-                    arrival = finish(v, dst, m, ready)
-                    if v == j:
-                        earliest_j = min(earliest_j, arrival)
-                    elif arrival <= deadline:
-                        earliest_j = tj[-1]
-                        break
-                bound = max(bound, earliest_j)
-                if bound >= lower or bound > deadline:
-                    break
-            lower = min(lower, bound)
-        return lower
+            arrival = pair_arrival(i, a, ti, j, k, deadline)
+            if arrival < lower:
+                lower = arrival
+                if first is None:
+                    first = k
+        return first, lower
 
     incident = [[] for _ in range(n)]
     for pair in pairs:
@@ -168,18 +168,34 @@ def search(libraries, earliest, *, makespan_only=False):
         lower = arrivals.copy()
         for (i, j), (priority, choices) in conflicts.items():
             fixed = (i in locked) + (j in locked)
-            if fixed == 1 and incumbent[0] < math.inf:
+            if fixed == 1:
                 u, v = (i, j) if i in locked else (j, i)
-                lower[v] = max(lower[v], constrained(u, indices[u], timelines[u],
-                                                      v, indices[v], incumbent[0]))
-                if lower[v] > incumbent[0]:
+                first, arrival = constrained(u, indices[u], timelines[u],
+                                             v, indices[v], incumbent[0])
+                if first is None:
                     return None
+                if first > indices[v]:
+                    # The locked neighbour rules out this entire prefix.
+                    # Reroute v and refresh its incident pairs before branching.
+                    return u, v, ()
+                lower[v] = max(lower[v], arrival)
             rank = (fixed == 2, len(choices) < 2, priority, -i, -j)
             if critical is None or rank > critical[0]:
                 critical = rank, (i, j, choices)
         if (max(fleet_bound, max(lower)), sum(lower), distance_bound) >= incumbent:
             return None
         return critical[1]
+
+    @lru_cache(maxsize=16384)
+    def next_supported(i, a, j, b, deadline):
+        """Both robots can reroute. Never lock j to a particular witness."""
+        for k in range(a, len(options[i])):
+            if starts[i][k][-1] > deadline:
+                break
+            witness, _ = constrained(i, k, starts[i][k], j, b, deadline)
+            if witness is not None:
+                return k
+        return None
 
     def timeline(moves):
         if not moves:
@@ -203,6 +219,10 @@ def search(libraries, earliest, *, makespan_only=False):
             if pair is None:
                 return None
             fleet_bound = max(fleet_bound, *(timeline(legs)[-1] for legs in pair[1]))
+
+    def makespan_bound(node):
+        timelines = node[3]
+        return max(fleet_bound, max(t[-1] for t in timelines))
 
     root = (initial, locked, {}, first, conflicts, ())
     stack = [root]
@@ -252,7 +272,7 @@ def search(libraries, earliest, *, makespan_only=False):
             # A slower route can only tie the arrival sum through rounding.
             if distance_bound >= incumbent[2]:
                 continue
-            participants = [i for i in range(n) if i not in locked and
+            participants = [(i, None) for i in range(n) if i not in locked and
                             shortest[i][indices[i]] < lengths[i][indices[i]]]
             choices = []
         else:
@@ -260,22 +280,42 @@ def search(libraries, earliest, *, makespan_only=False):
             if conflict is None:
                 continue
             i, j, choices = conflict
-            participants = [i, j] if arrivals[i] >= arrivals[j] else [j, i]
+            if i not in locked and j not in locked:
+                if pair_arrival(i, indices[i], timelines[i], j, indices[j], incumbent[0]) == math.inf:
+                    choices = ()
+            if arrivals[i] < arrivals[j]:
+                i, j = j, i
+            participants = [(i, j), (j, i)]
 
         # Split into "change i", "keep i and change j", and "keep both".
-        for i in participants:
+        children = []
+        for i, other in participants:
             if i in locked:
                 continue
             k = indices[i] + 1
+            if other is not None:
+                if other in locked:
+                    k, _ = constrained(other, indices[other], timelines[other],
+                                       i, k, incumbent[0])
+                else:
+                    k = next_supported(i, k, other, indices[other], incumbent[0])
+                if k is None:
+                    # Later siblings still keep i, even if changing i failed.
+                    locked = locked | {i}
+                    continue
             new_indices = indices[:i] + (k,) + indices[i+1:]
             next_locked = locked | {i} if k+1 == len(options[i]) else locked
             new_times = timelines.copy()
             new_times[i] = starts[i][k]
-            stack.append((new_indices, next_locked, following, new_times, conflicts, (i,)))
+            children.append((new_indices, next_locked, following, new_times, conflicts, (i,)))
             locked = locked | {i}
         for edge in reversed(choices):
             delayed = propagate(indices, timelines, following, edge, incumbent[0])
             if delayed is not None:
                 updated, links, changed = delayed
-                stack.append((indices, locked, links, updated, conflicts, changed))
+                children.append((indices, locked, links, updated, conflicts, changed))
+        # Stable ties preserve the existing LIFO preference for a release.
+        if len(children) > 1 and bound[0] < incumbent[0]:
+            children.sort(key=makespan_bound, reverse=True)
+        stack.extend(children)
     return best

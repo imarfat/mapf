@@ -86,7 +86,9 @@ All three solvers minimize predicted makespan over the same candidate routes and
 
 A stationary robot reserves its centre point. A moving robot reserves the remaining segment of its drive. The planner requires **1.70 m** of separation between reservations to maintain **1.50 m** of centre separation with up to **0.10 m** of tracking error per robot.
 
-A robot can enter a shared aisle once the other robot’s remaining segment clears its entire next drive. The controller checks alignment, scheduled departure time, and measured progress before releasing each drive.
+A robot can enter a shared aisle once the other robot’s remaining segment clears its entire next drive. From rest, the controller checks alignment, scheduled departure time and measured releases.
+
+At eligible corners with no planned wait, the controller can turn while moving once every required release is observed. These turns can begin before the nominal departure time. If clearance is still missing within 0.40 m of the waypoint, the robot stops and pivots. The planner retains its stop-and-pivot timing model, so simulated and predicted makespans can differ.
 
 | `requires` entry in [`plans/mapf_paths.json`](plans/mapf_paths.json) | Release condition |
 |---|---|

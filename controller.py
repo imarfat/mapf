@@ -16,6 +16,27 @@ HEADING_TOLERANCE = 0.025  # rad
 STOPPED_SPEED = 0.04  # m/s
 BRAKE_MARGIN = 0.12  # s for feedback and drivetrain response
 STOP = (0.0, 0.0)
+TURN_ENTRY = 0.07  # m, inside both segments' tracking envelopes
+STOP_DECISION = 0.40  # m, reject late releases during final braking
+
+
+def rolling_speeds(route):
+    """Eligible incoming drives and their speed through the next turn."""
+    speeds = {}
+    points = route["points"]
+    for k, (a, b, c) in enumerate(zip(points, points[1:], points[2:])):
+        incoming, outgoing = route["legs"][k:k+2]
+        turn = outgoing["turn"]
+        if outgoing["start"] > incoming["end"] + turn + 1e-8:
+            continue  # preserve every scheduled wait
+        before = math.atan2(b[1]-a[1], b[0]-a[0])
+        after = math.atan2(c[1]-b[1], c[0]-b[0])
+        if abs(math.remainder(after-before, math.tau)) > 1.75 or min(
+                math.dist(a, b), math.dist(b, c)) < 0.60:
+            continue
+        # Limit the distance travelled during steering, including settling.
+        speeds[k] = min(0.22, 0.12 / (turn + 0.20))
+    return speeds
 
 
 def rate_command(error, previous, limit, acceleration, dt):
@@ -40,6 +61,8 @@ class TimedFleet:
         self.previous_commands = [STOP] * count
         self.previous_poses = None
         self.last_time = None
+        self.corners = [rolling_speeds(route) for route in self.routes]
+        self.turn_speed = [None] * count
 
     def commands(self, elapsed, poses):
         """Return (forward speed, yaw rate) per robot for one simulation-time sample."""
@@ -109,6 +132,37 @@ class TimedFleet:
             ):
                 return STOP
             self.driving[i] = True
+
+        # A rolling turn owns the outgoing segment. Its measured progress
+        # and remaining-segment checks use the same rules as a straight drive.
+        speed = self.turn_speed[i]
+        if speed is not None:
+            if abs(error) > 0.04 or abs(angular) > 0.15:
+                change = ACCEL * dt
+                return (min(linear + change, max(linear - change, speed)),
+                        rate_command(error, angular, YAW_RATE, YAW_ACCEL, dt))
+            self.turn_speed[i] = None
+
+        corner = self.corners[i].get(index)
+        if corner is not None:
+            outgoing = route["legs"][index + 1]
+            if not all(self._released(*gate) for gate in outgoing["requires"]):
+                if remaining < STOP_DECISION:
+                    del self.corners[i][index]
+            elif remaining < TURN_ENTRY:
+                # The measured centre is within tolerance of the shared
+                # endpoint. Transfer ownership only after every gate clears.
+                self.completed[i] += 1
+                self.progress[i] = 0.0
+                self.turn_speed[i] = corner
+                return self._command(i, pose, elapsed, dt)
+            else:
+                distance = remaining - TURN_ENTRY
+                desired = max(corner, math.sqrt(corner**2 + 2*ACCEL*distance) - 0.10)
+                change = ACCEL * dt
+                forward = min(SPEED, linear + change, max(linear - change, desired))
+                yaw = rate_command(error, angular, min(YAW_RATE, 3*abs(error)), YAW_ACCEL, dt)
+                return forward, yaw
 
         if remaining <= POSITION_TOLERANCE:
             # A late robot keeps its reservation until it has actually settled.

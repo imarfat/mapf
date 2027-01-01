@@ -29,12 +29,14 @@
 </p>
 
 <p align="center">
-  <em>Three Clearpath Husky A300 robots following the saved warehouse plan. Offline controller simulation replayed at 4× speed.</em>
+  <em>Three Clearpath Husky A300 robots following the saved warehouse plan. Offline simulation replayed at 4× speed.</em>
 </p>
 
 ## Quick Start
 
-Planning, validation and offline simulation require **Python 3.10 or later**. Only the [Gazebo Demo](#gazebo-demo) requires ROS 2 and Gazebo.
+Planning, validation and offline simulation require **Python 3.10 or later**. 
+
+Only the [Gazebo Demo](#gazebo-demo) requires ROS 2 and Gazebo.
 
 **1. Clone the repository**
 
@@ -180,7 +182,9 @@ Omit `--arm` to check readiness before enabling motion.
 ```
 
 > [!IMPORTANT]
-> Press **Ctrl+C** in the controller terminal to send zero velocity commands. Restart Gazebo before replaying a plan.
+> Press **Ctrl+C** in the controller terminal to send zero velocity commands. 
+> 
+> Restart Gazebo before replaying a plan.
 
 ## Warehouse Configuration
 
